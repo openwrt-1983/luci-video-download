@@ -11,11 +11,12 @@
  */
 
 /* 基础容器 */
+/* 字体清晰: 用系统无衬线字体栈, 开启抗锯齿, 禁用可能发虚的字体平滑 */
 .vd-wrap {
 	max-width: 1280px;
 	margin: 0 auto;
 	padding: 16px;
-	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+	font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
 	color: #1f2937;
 	font-size: 14px;
 	line-height: 1.5;
@@ -27,29 +28,30 @@
 .vd-wrap textarea { font-family: inherit; }
 
 /* ========== 头部 ========== */
+/* 纯色背景替代渐变, 白字更锐利不发虚 */
 .vd-wrap .vd-head {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
 	padding: 18px 22px;
-	background: linear-gradient(135deg, #1e3a8a, #7c3aed);
+	background: #2c3e6b;
 	color: #fff;
 	border-radius: 14px;
 	margin-bottom: 16px;
-	box-shadow: 0 4px 16px rgba(30, 58, 138, 0.25);
 }
 .vd-wrap .vd-head h1 { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 10px; margin: 0; }
-.vd-wrap .vd-head .vd-sub { font-size: 12px; opacity: 0.85; margin-top: 4px; }
+.vd-wrap .vd-head .vd-sub { font-size: 12px; margin-top: 4px; }
 .vd-wrap .vd-head-r { display: flex; gap: 8px; flex-wrap: wrap; }
-.vd-wrap .vd-h-badge { padding: 5px 12px; background: rgba(255,255,255,0.2); border-radius: 20px; font-size: 12px; font-weight: 500; backdrop-filter: blur(4px); }
-.vd-wrap .vd-h-badge.ok { background: rgba(16,185,129,0.35); }
-.vd-wrap .vd-h-badge.err { background: rgba(239,68,68,0.35); }
+/* 去掉 backdrop-filter: blur() 和半透明背景 —— 它们是徽章文字发虚的元凶 */
+.vd-wrap .vd-h-badge { padding: 5px 12px; background: #4557a8; border-radius: 20px; font-size: 12px; font-weight: 600; }
+.vd-wrap .vd-h-badge.ok { background: #16855c; }
+.vd-wrap .vd-h-badge.err { background: #c0392b; }
 
 /* ========== Tab 导航 ========== */
 .vd-wrap .vd-tabs { display: flex; gap: 2px; background: #fff; padding: 5px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); margin-bottom: 16px; overflow-x: auto; }
 .vd-wrap .vd-tab { flex: 1; min-width: 100px; padding: 12px 14px; text-align: center; cursor: pointer; border: none; background: transparent; border-radius: 8px; font-size: 13px; color: #6b7280; transition: all 0.2s; font-weight: 500; white-space: nowrap; }
 .vd-wrap .vd-tab:hover { background: #f3f4f6; color: #374151; }
-.vd-wrap .vd-tab.active { background: linear-gradient(135deg, #3b82f6, #7c3aed); color: #fff; box-shadow: 0 2px 8px rgba(59,130,246,0.3); }
+.vd-wrap .vd-tab.active { background: #2563eb; color: #fff; }
 
 /* ========== 面板 ========== */
 .vd-wrap .vd-panel { background: #fff; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); padding: 20px; margin-bottom: 16px; }
@@ -112,7 +114,8 @@
 /* ========== 卡片 ========== */
 .vd-wrap .vd-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
 .vd-wrap .vd-card { border: 1px solid #e5e7eb; border-radius: 10px; overflow: hidden; cursor: pointer; transition: all 0.15s; background: #fff; }
-.vd-wrap .vd-card:hover { border-color: #7c3aed; box-shadow: 0 4px 12px rgba(124,58,237,0.15); transform: translateY(-2px); }
+/* 去掉 transform: translateY() —— hover 时触发 GPU 合成会让卡片文字发虚 */
+.vd-wrap .vd-card:hover { border-color: #7c3aed; background: #faf5ff; }
 .vd-wrap .vd-card-pic { width: 100%; aspect-ratio: 2/3; background: #f3f4f6; display: flex; align-items: center; justify-content: center; font-size: 40px; color: #9ca3af; overflow: hidden; }
 .vd-wrap .vd-card-pic img { width: 100%; height: 100%; object-fit: cover; }
 .vd-wrap .vd-card-body { padding: 10px; }
@@ -126,17 +129,16 @@
 .vd-wrap .vd-task-title { font-weight: 600; font-size: 14px; color: #111827; display: flex; align-items: center; gap: 8px; margin: 0; }
 .vd-wrap .vd-task-meta { font-size: 11px; color: #9ca3af; margin-top: 4px; }
 .vd-wrap .vd-progress { width: 100%; height: 10px; background: #e5e7eb; border-radius: 5px; overflow: hidden; margin: 10px 0; }
-.vd-wrap .vd-progress-bar { height: 100%; background: linear-gradient(90deg, #3b82f6, #7c3aed); border-radius: 5px; transition: width 0.4s; display: flex; align-items: center; justify-content: center; font-size: 10px; color: #fff; font-weight: 600; }
-.vd-wrap .vd-progress-bar.done { background: linear-gradient(90deg, #10b981, #059669); }
-.vd-wrap .vd-progress-bar.fail { background: linear-gradient(90deg, #ef4444, #dc2626); }
+.vd-wrap .vd-progress-bar { height: 100%; background: #2563eb; border-radius: 5px; transition: width 0.4s; display: flex; align-items: center; justify-content: center; font-size: 10px; color: #fff; font-weight: 600; }
+.vd-wrap .vd-progress-bar.done { background: #059669; }
+.vd-wrap .vd-progress-bar.fail { background: #dc2626; }
 .vd-wrap .vd-task-foot { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #6b7280; gap: 10px; flex-wrap: wrap; }
 .vd-wrap .vd-status { padding: 4px 12px; border-radius: 14px; font-size: 11px; font-weight: 600; display: inline-block; }
-.vd-wrap .vd-s-dl { background: #dbeafe; color: #1d4ed8; animation: vd-pulse 1.5s infinite; }
+.vd-wrap .vd-s-dl { background: #dbeafe; color: #1d4ed8; }
 .vd-wrap .vd-s-done { background: #d1fae5; color: #065f46; }
 .vd-wrap .vd-s-fail { background: #fee2e2; color: #991b1b; }
 .vd-wrap .vd-s-pause { background: #fef3c7; color: #92400e; }
 .vd-wrap .vd-s-pend { background: #f3f4f6; color: #6b7280; }
-@keyframes vd-pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
 
 /* ========== 模态框 ========== */
 /* 遮罩从 LuCI 顶部菜单栏下方开始（--vd-topbar-h 由 JS 自动探测），不遮挡 OP 顶部菜单 */
@@ -177,7 +179,7 @@
 .vd-wrap .vd-src-chip.selected { background: #3b82f6; color: #fff; border-color: #3b82f6; }
 
 /* ========== 统计 ========== */
-.vd-wrap .vd-stat-row { display: flex; gap: 16px; margin-bottom: 14px; padding: 12px 18px; background: linear-gradient(135deg, #eff6ff, #f5f3ff); border-radius: 10px; font-size: 13px; color: #4b5563; flex-wrap: wrap; }
+.vd-wrap .vd-stat-row { display: flex; gap: 16px; margin-bottom: 14px; padding: 12px 18px; background: #eff6ff; border-radius: 10px; font-size: 13px; color: #374151; flex-wrap: wrap; }
 .vd-wrap .vd-stat-row b { color: #111827; font-size: 15px; }
 
 /* ========== 日志 ========== */
@@ -202,7 +204,7 @@
   <!-- 头部 -->
   <div class="vd-head">
     <div>
-      <h1>🎬 影视下载管理器 <span style="font-size:14px;opacity:0.9;">v3.0</span></h1>
+      <h1>🎬 影视下载管理器 <span style="font-size:14px;">v3.2.0</span></h1>
       <div class="vd-sub">多源聚合搜索 · FFmpeg 全自动解密合成 · aria2c 多线程</div>
     </div>
     <div class="vd-head-r">
@@ -1063,7 +1065,7 @@ async function vdLoadSpeedMonitor(){
     return;
   }
   wrap.innerHTML = running.map(t => {
-    const barColor = t.status==='merging'?'#f59e0b':'linear-gradient(90deg,#3b82f6,#7c3aed)';
+    const barColor = t.status==='merging'?'#f59e0b':'#2563eb';
     return '<div style="margin-bottom:16px;">' +
       '<div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px;">' +
         '<b>🎞️ ' + t.name + '</b>' +
