@@ -195,3 +195,862 @@
 	.vd-wrap .vd-form-grid { grid-template-columns: 1fr; }
 }
 </style>
+
+<div class="vd-wrap">
+  <!-- 头部 -->
+  <div class="vd-head">
+    <div>
+      <h1>🎬 影视下载管理器 <span style="font-size:14px;opacity:0.9;">v3.0</span></h1>
+      <div class="vd-sub">多源聚合搜索 · FFmpeg 全自动解密合成 · aria2c 多线程</div>
+    </div>
+    <div class="vd-head-r">
+      <span id="vd-h-ffmpeg" class="vd-h-badge">🎞️ FFmpeg: 检查中</span>
+      <span id="vd-h-aria2" class="vd-h-badge">🚀 aria2: 检查中</span>
+      <span id="vd-h-sources" class="vd-h-badge">📚 源: 0/0</span>
+    </div>
+  </div>
+
+  <!-- Tab 导航 -->
+  <div class="vd-tabs">
+    <button class="vd-tab active" onclick="vdTab('sources')">📚 源管理</button>
+    <button class="vd-tab" onclick="vdTab('search')">🔍 搜索下载</button>
+    <button class="vd-tab" onclick="vdTab('direct')">⬇️ 直链下载</button>
+    <button class="vd-tab" onclick="vdTab('tasks')">📋 任务管理</button>
+    <button class="vd-tab" onclick="vdTab('logs')">📊 实时日志</button>
+    <button class="vd-tab" onclick="vdTab('config')">⚙️ 设置</button>
+  </div>
+
+  <!-- ============ 1. 源管理 ============ -->
+  <div id="vd-tab-sources">
+    <div class="vd-panel">
+      <h3>➕ 添加新源</h3>
+      <div class="vd-form-grid">
+        <div class="vd-form-item">
+          <label>源名称（便于识别）</label>
+          <input type="text" class="vd-input" id="vd-src-name" placeholder="例如：SoJson 综合源">
+        </div>
+        <div class="vd-form-item">
+          <label>测试关键词</label>
+          <input type="text" class="vd-input" id="vd-src-test-kw" value="流浪地球" placeholder="用于测试源是否可用">
+        </div>
+        <div class="vd-form-item" style="grid-column:1/-1;">
+          <label>🔍 搜索接口 URL（必须，用 {keyword} 代替关键词）</label>
+          <input type="text" class="vd-input" id="vd-src-search" placeholder="https://api.xxx.com/api/vod/?ac=list&wd={keyword}">
+        </div>
+        <div class="vd-form-item" style="grid-column:1/-1;">
+          <label>📄 详情接口 URL（可选，用 {id} 代替vod_id）</label>
+          <input type="text" class="vd-input" id="vd-src-detail" placeholder="https://api.xxx.com/api/vod/?ac=detail&ids={id}（留空则自动推断）">
+        </div>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="vd-btn vd-btn-purple" onclick="vdAddSource()">✨ 添加源</button>
+        <button class="vd-btn vd-btn-gray" onclick="vdTestNewSource()">🔬 先测试再添加</button>
+      </div>
+      <div style="margin-top:12px;padding:12px;background:#fffbeb;border-radius:8px;font-size:12px;color:#92400e;">
+        💡 <b>提示：</b>通用 VOD API 格式为 JSON，搜索返回 <code>{"list":[{"vod_id":"1","vod_name":"xxx",...}]}</code>，详情返回 <code>{"list":[{"vod_play_from":"源名$$$","vod_play_url":"名$URL#名$URL"}]}</code>
+      </div>
+    </div>
+
+    <div class="vd-panel">
+      <h3>📥 从 TVBox 订阅批量导入 <span style="font-size:12px;color:#6b7280;font-weight:normal;">自动提取 type=1 标准JSON源</span></h3>
+      <div class="vd-form-item">
+        <label>🔗 订阅 URL（支持 JSON 配置文件或 sites 数组）</label>
+        <input type="text" class="vd-input" id="vd-sub-url" placeholder="https://freed.yuanhsing.cf/TVBox/meowcf.json">
+      </div>
+      <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <button class="vd-btn vd-btn-primary" onclick="vdImportSub()">📥 一键导入</button>
+        <span style="font-size:12px;color:#6b7280;">或直接粘贴 JSON 内容：</span>
+      </div>
+      <div class="vd-form-item" style="margin-top:10px;">
+        <textarea id="vd-sub-json" class="vd-textarea" style="height:100px;" placeholder='{"sites":[{"name":"小苹果","api":"https://api.xxx.com/?ac=list&wd={keyword}","type":1,"searchable":1}]}'></textarea>
+      </div>
+      <div style="margin-top:12px;padding:12px;background:#eff6ff;border-radius:8px;font-size:12px;color:#1e40af;">
+        💡 <b>会自动跳过：</b>type=3 的爬虫源（需要TVBox jar，OpenWrt跑不了）、searchable=0、无name/api、已存在的源<br>
+        ✅ <b>只导入：</b>type=1 或无type的标准 VOD JSON API 源（最多99个）
+      </div>
+      <div id="vd-sub-result" style="margin-top:14px;"></div>
+    </div>
+
+    <div class="vd-panel">
+      <h3>📚 已添加的源 <span style="font-size:12px;color:#6b7280;font-weight:normal;" id="vd-sources-count">(0 / 99)</span></h3>
+      <div id="vd-sources-list">
+        <div class="vd-empty"><div class="vd-empty-icon">📡</div>加载中...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 2. 搜索下载 ============ -->
+  <div id="vd-tab-search" style="display:none;">
+    <div class="vd-panel">
+      <div style="display:flex;gap:10px;margin-bottom:12px;">
+        <input type="text" class="vd-input" id="vd-search-kw" placeholder="搜索电影或电视剧，例如：流浪地球、狂飙..." onkeydown="if(event.key==='Enter')vdDoSearch()">
+        <button class="vd-btn vd-btn-primary" onclick="vdDoSearch()">🔍 搜索</button>
+      </div>
+      <div class="vd-form-item">
+        <label style="margin-bottom:8px;">选择搜索的源（留空=全部启用的源）</label>
+        <div id="vd-src-picker" class="vd-src-picker">加载中...</div>
+      </div>
+    </div>
+
+    <div class="vd-panel">
+      <h3>🎯 搜索结果 <span style="font-size:12px;color:#6b7280;font-weight:normal;" id="vd-search-count"></span></h3>
+      <div id="vd-search-results">
+        <div class="vd-empty"><div class="vd-empty-icon">🔎</div>输入关键词开始搜索</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 3. 直链下载 ============ -->
+  <div id="vd-tab-direct" style="display:none;">
+    <div class="vd-panel">
+      <h3>⬇️ 直接输入链接下载</h3>
+      <div class="vd-form-item">
+        <label>名称（选填）</label>
+        <input type="text" class="vd-input" id="vd-dl-name" placeholder="例如：流浪地球2 第1集">
+      </div>
+      <div class="vd-form-item" style="margin-top:12px;">
+        <label>🔗 视频 URL（m3u8/mp4/其他）</label>
+        <input type="text" class="vd-input" id="vd-dl-url" placeholder="粘贴链接..." onkeydown="if(event.key==='Enter')vdAddDirect()">
+      </div>
+      <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <select class="vd-select" id="vd-dl-engine" style="padding:10px;">
+          <option value="auto">⚡ 自动识别</option>
+          <option value="ffmpeg">🎞️ FFmpeg (m3u8/HLS)</option>
+          <option value="aria2">🚀 aria2c (直链)</option>
+        </select>
+        <button class="vd-btn vd-btn-success" onclick="vdAddDirect()">⬇️ 添加下载</button>
+      </div>
+    </div>
+
+    <div class="vd-panel">
+      <h3>📥 批量添加（每行一个）</h3>
+      <textarea id="vd-batch" class="vd-textarea" style="height:140px;" placeholder="名称|URL&#10;或直接每行一个 URL&#10;流浪地球2-01|https://xxx.m3u8&#10;https://xxx2.m3u8"></textarea>
+      <div style="margin-top:12px;">
+        <button class="vd-btn vd-btn-primary" onclick="vdBatchAdd()">📥 批量下载</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 4. 任务管理 ============ -->
+  <div id="vd-tab-tasks" style="display:none;">
+    <div class="vd-panel">
+      <div class="vd-stat-row">
+        <span>📋 总计: <b id="vd-stats-total">0</b></span>
+        <span>⬇️ 下载中: <b id="vd-stats-running" style="color:#2563eb;">0</b></span>
+        <span>✅ 已完成: <b id="vd-stats-done" style="color:#059669;">0</b></span>
+        <span>❌ 失败: <b id="vd-stats-fail" style="color:#dc2626;">0</b></span>
+      </div>
+      <div class="vd-toolbar">
+        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdLoadTasks()">🔄 刷新</button>
+        <button class="vd-btn vd-btn-sm vd-btn-warn" onclick="vdClearDone()">🗑️ 清除已完成/失败</button>
+      </div>
+      <div id="vd-task-list">
+        <div class="vd-empty"><div class="vd-empty-icon">📭</div>暂无下载任务</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 5. 实时日志 ============ -->
+  <div id="vd-tab-logs" style="display:none;">
+    <div class="vd-panel">
+      <div class="vd-toolbar">
+        <span style="font-size:13px;color:#6b7280;">🔄 每 2 秒自动刷新</span>
+        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdLoadLogs()">🔄 立即刷新</button>
+        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdToggleAutoLog()" id="vd-log-auto-btn">⏸ 暂停自动</button>
+        <span id="vd-log-filter-wrap" style="margin-left:auto;">
+          <select class="vd-select" id="vd-log-filter" onchange="vdLoadLogs()" style="padding:6px 10px;font-size:12px;width:auto;">
+            <option value="">全部任务</option>
+          </select>
+        </span>
+        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="document.getElementById('vd-log-box').innerHTML=''">🧹 清空显示</button>
+      </div>
+      <div id="vd-log-box" class="vd-log-box" style="height:450px;">加载中...</div>
+    </div>
+
+    <div class="vd-panel">
+      <h3>📈 下载速度实时监控</h3>
+      <div id="vd-speed-monitor">加载中...</div>
+    </div>
+  </div>
+
+  <!-- ============ 6. 设置 ============ -->
+  <div id="vd-tab-config" style="display:none;">
+    <div class="vd-panel">
+      <h3>⚙️ 基础设置</h3>
+      <div class="vd-form-grid">
+        <div class="vd-form-item">
+          <label>📁 下载目录</label>
+          <input type="text" class="vd-input" id="vd-cfg-path" value="<%=download_path%>">
+        </div>
+        <div class="vd-form-item">
+          <label>🔌 API 端口</label>
+          <input type="number" class="vd-input" id="vd-cfg-port" value="<%=api_port%>">
+        </div>
+        <div class="vd-form-item">
+          <label>🎞️ FFmpeg 线程数（m3u8下载）</label>
+          <select class="vd-select" id="vd-cfg-ffthreads">
+            <option value="1">1 (省电)</option>
+            <option value="2">2 (推荐)</option>
+            <option value="4">4 (高性能)</option>
+          </select>
+        </div>
+        <div class="vd-form-item">
+          <label>🚀 aria2c 线程数（直链下载）</label>
+          <select class="vd-select" id="vd-cfg-threads">
+            <option value="2">2</option>
+            <option value="4">4</option>
+            <option value="8">8</option>
+            <option value="16">16</option>
+          </select>
+        </div>
+      </div>
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="vd-btn vd-btn-success" onclick="vdSaveConfig()">💾 保存设置</button>
+        <button class="vd-btn vd-btn-gray" onclick="vdRestart()">🔄 重启后端</button>
+      </div>
+    </div>
+
+    <div class="vd-panel">
+      <h3>📦 依赖安装</h3>
+      <div style="background:#f9fafb;padding:16px;border-radius:10px;font-size:13px;line-height:2;">
+        <div><b style="color:#dc2626;">FFmpeg</b> (必须！m3u8 下载引擎):<br>
+          <code style="background:#e5e7eb;padding:2px 8px;border-radius:4px;display:inline-block;margin-top:4px;">opkg update && opkg install ffmpeg</code></div>
+        <div style="margin-top:12px;"><b style="color:#d97706;">aria2c</b> (可选，直链多线程):<br>
+          <code style="background:#e5e7eb;padding:2px 8px;border-radius:4px;display:inline-block;margin-top:4px;">opkg install aria2</code></div>
+        <div style="margin-top:12px;"><b>Python3</b> (后端服务):<br>
+          <code style="background:#e5e7eb;padding:2px 8px;border-radius:4px;display:inline-block;margin-top:4px;">opkg install python3-light python3-urllib python3-json</code></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 详情模态框 -->
+<div id="vd-modal" class="vd-modal-bg">
+  <div class="vd-modal">
+    <div class="vd-modal-head">
+      <h3 id="vd-modal-title">加载中...</h3>
+      <button class="vd-modal-close" onclick="document.getElementById('vd-modal').classList.remove('show')">&times;</button>
+    </div>
+    <div class="vd-modal-body">
+      <div id="vd-modal-detail" style="margin-bottom:16px;"></div>
+      <h4 style="font-size:14px;margin-bottom:10px;">📺 剧集列表 <span id="vd-modal-count" style="font-weight:normal;color:#9ca3af;font-size:12px;"></span></h4>
+      <div id="vd-modal-ep" class="vd-ep-list">加载中...</div>
+    </div>
+    <div class="vd-modal-foot">
+      <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('all')">全选</button>
+      <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('none')">取消</button>
+      <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('hls')">只选HLS</button>
+      <button class="vd-btn vd-btn-primary" onclick="vdEpBatchDownload()">⬇️ 批量下载选中</button>
+    </div>
+  </div>
+</div>
+
+<!-- 编辑源模态框 -->
+<div id="vd-edit-modal" class="vd-modal-bg">
+  <div class="vd-modal" style="max-width:640px;">
+    <div class="vd-modal-head">
+      <h3>✏️ 编辑源</h3>
+      <button class="vd-modal-close" onclick="document.getElementById('vd-edit-modal').classList.remove('show')">&times;</button>
+    </div>
+    <div class="vd-modal-body">
+      <input type="hidden" id="vd-edit-id">
+      <div class="vd-form-item"><label>名称</label><input type="text" class="vd-input" id="vd-edit-name"></div>
+      <div class="vd-form-item"><label>搜索URL ({keyword})</label><input type="text" class="vd-input" id="vd-edit-search"></div>
+      <div class="vd-form-item"><label>详情URL ({id})</label><input type="text" class="vd-input" id="vd-edit-detail"></div>
+      <div class="vd-form-item" style="display:flex;align-items:center;gap:10px;margin-top:12px;">
+        <span>启用此源：</span>
+        <div id="vd-edit-enabled" class="vd-switch" onclick="this.classList.toggle('on')"></div>
+      </div>
+    </div>
+    <div class="vd-modal-foot">
+      <button class="vd-btn vd-btn-gray" onclick="document.getElementById('vd-edit-modal').classList.remove('show')">取消</button>
+      <button class="vd-btn vd-btn-primary" onclick="vdSaveEdit()">💾 保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 日志模态框 -->
+<div id="vd-log-modal" class="vd-modal-bg">
+  <div class="vd-modal" style="max-width:700px;">
+    <div class="vd-modal-head">
+      <h3>📝 FFmpeg 下载日志</h3>
+      <button class="vd-modal-close" onclick="document.getElementById('vd-log-modal').classList.remove('show')">&times;</button>
+    </div>
+    <div class="vd-modal-body">
+      <div id="vd-log-content" class="vd-log-box">加载中...</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '<%=luci.dispatcher.build_url("admin", "services", "videodownload", "api")%>';
+let vdEpisodes = [];
+let vdSources = [];
+let vdSelectedSrcs = null; // null=全部启用
+
+// ========== 基础 API ==========
+async function vdApi(method, ep, data){
+  try{
+    const o = {method, headers:{'Content-Type':'application/json'}};
+    if(data) o.body = JSON.stringify(data);
+    const r = await fetch(API + ep, o);
+    return await r.json();
+  }catch(e){ return {error:e.message}; }
+}
+
+// ========== Tab ==========
+let vdAutoLog = true;
+function vdTab(name){
+  ['sources','search','direct','tasks','logs','config'].forEach(n=>{
+    const active = n === name;
+    const idx = {sources:1,search:2,direct:3,tasks:4,logs:5,config:6}[n];
+    const t = document.querySelector('.vd-tab:nth-child(' + idx + ')');
+    if(t) t.classList.toggle('active', active);
+    document.getElementById('vd-tab-'+n).style.display = active ? '' : 'none';
+  });
+  if(name==='sources') vdLoadSources();
+  if(name==='search') vdRenderSrcPicker();
+  if(name==='tasks') vdLoadTasks();
+  if(name==='config') vdLoadConfig();
+  if(name==='logs'){ vdLoadLogs(); vdLoadSpeedMonitor(); }
+}
+
+// ========== 头部状态 ==========
+async function vdCheckSystem(){
+  const s = await vdApi('GET','/system');
+  const fb = document.getElementById('vd-h-ffmpeg');
+  const ab = document.getElementById('vd-h-aria2');
+  const sb = document.getElementById('vd-h-sources');
+  fb.textContent = '🎞️ FFmpeg: ' + (s.ffmpeg_installed?'✅':'❌未安装');
+  fb.className = 'vd-h-badge ' + (s.ffmpeg_installed?'ok':'err');
+  ab.textContent = '🚀 aria2: ' + (s.aria2c_installed?'✅':'❌');
+  ab.className = 'vd-h-badge ' + (s.aria2c_installed?'ok':'err');
+  sb.textContent = '📚 源: ' + (s.sources_enabled||0) + '/' + (s.sources_count||0);
+}
+
+// ========== 源管理 ==========
+async function vdLoadSources(){
+  const r = await vdApi('GET','/api/sources');
+  vdSources = r.sources || [];
+  document.getElementById('vd-sources-count').textContent = '(' + vdSources.length + ' / ' + (r.max||99) + ')';
+  
+  const list = document.getElementById('vd-sources-list');
+  if(!vdSources.length){
+    list.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">📡</div>还没有源，添加第一个吧！</div>';
+    return;
+  }
+  
+  list.innerHTML = vdSources.map(s => {
+    return '<div class="vd-source-item">' +
+      '<div class="vd-source-head">' +
+        '<div class="vd-source-name">' +
+          '<span class="vd-badge ' + (s.enabled?'vd-b-ok':'vd-b-err') + '">' + (s.enabled?'启用':'禁用') + '</span>' +
+          s.name + '</div>' +
+        '<div style="display:flex;gap:6px;">' +
+          '<button class="vd-btn vd-btn-xs vd-btn-gray" onclick="vdTestSource(\'' + s.id + '\')">🔬 测试</button>' +
+          '<button class="vd-btn vd-btn-xs vd-btn-gray" onclick="vdEditSource(\'' + s.id + '\')">✏️ 编辑</button>' +
+          '<button class="vd-btn vd-btn-xs vd-btn-danger" onclick="vdDeleteSource(\'' + s.id + '\')">🗑️ 删除</button>' +
+        '</div>' +
+      '</div>' +
+      '<div style="font-size:11px;color:#9ca3af;margin-bottom:4px;">ID: ' + s.id + '</div>' +
+      '<div class="vd-source-url">🔍 ' + s.search_url + '</div>' +
+      (s.detail_url ? '<div class="vd-source-url">📄 ' + s.detail_url + '</div>' : '') +
+    '</div>';
+  }).join('');
+}
+
+async function vdAddSource(){
+  const name = document.getElementById('vd-src-name').value.trim();
+  const su = document.getElementById('vd-src-search').value.trim();
+  const du = document.getElementById('vd-src-detail').value.trim();
+  if(!name || !su){alert('名称和搜索URL必填');return;}
+  
+  if(vdSources.length >= 99){alert('已达上限99个源');return;}
+  
+  const r = await vdApi('POST','/api/sources/add',{name,search_url:su,detail_url:du});
+  if(r.success){
+    alert('✅ 添加成功');
+    document.getElementById('vd-src-name').value = '';
+    document.getElementById('vd-src-search').value = '';
+    document.getElementById('vd-src-detail').value = '';
+    vdLoadSources();
+    vdCheckSystem();
+  }else{
+    alert('❌ 失败: ' + (r.error||'未知'));
+  }
+}
+
+async function vdTestNewSource(){
+  const name = document.getElementById('vd-src-name').value.trim() || '临时';
+  const su = document.getElementById('vd-src-search').value.trim();
+  if(!su){alert('请先填入搜索URL');return;}
+  const kw = document.getElementById('vd-src-test-kw').value.trim() || '测试';
+  
+  // 临时添加测试
+  const r = await vdApi('POST','/api/sources/add',{name,search_url:su});
+  if(r.success){
+    // 搜索测试
+    const sr = await vdApi('GET','/api/search?keyword=' + encodeURIComponent(kw));
+    const count = sr.count || sr.results?.length || 0;
+    if(count > 0){
+      alert('✅ 测试通过！搜索到 ' + count + ' 条结果\n现在请决定是否保留此源');
+      if(confirm('保留此源吗？')){
+        // 留着就行
+        vdLoadSources();
+      }else{
+        await vdApi('POST','/api/sources/delete',{id:r.source.id});
+      }
+    }else{
+      alert('⚠️ 源添加成功，但搜索不到结果（可能是接口格式不对）');
+    }
+  }else{
+    alert('❌ 添加失败: ' + (r.error||''));
+  }
+}
+
+async function vdTestSource(id){
+  const r = await vdApi('GET','/api/sources/test?id=' + id);
+  alert((r.success?'✅':'❌') + ' ' + r.message);
+}
+
+function vdEditSource(id){
+  const s = vdSources.find(x=>x.id===id);
+  if(!s) return;
+  document.getElementById('vd-edit-id').value = s.id;
+  document.getElementById('vd-edit-name').value = s.name;
+  document.getElementById('vd-edit-search').value = s.search_url;
+  document.getElementById('vd-edit-detail').value = s.detail_url || '';
+  const sw = document.getElementById('vd-edit-enabled');
+  sw.classList.toggle('on', s.enabled);
+  document.getElementById('vd-edit-modal').classList.add('show');
+}
+
+async function vdSaveEdit(){
+  const id = document.getElementById('vd-edit-id').value;
+  const en = document.getElementById('vd-edit-enabled').classList.contains('on');
+  const r = await vdApi('POST','/api/sources/update',{
+    id,
+    name: document.getElementById('vd-edit-name').value,
+    search_url: document.getElementById('vd-edit-search').value,
+    detail_url: document.getElementById('vd-edit-detail').value,
+    enabled: en
+  });
+  if(r.success){
+    document.getElementById('vd-edit-modal').classList.remove('show');
+    vdLoadSources();
+  }
+}
+
+async function vdDeleteSource(id){
+  if(!confirm('确定删除此源？')) return;
+  await vdApi('POST','/api/sources/delete',{id});
+  vdLoadSources();
+  vdCheckSystem();
+}
+
+// ========== 订阅导入 ==========
+async function vdImportSub(){
+  const url = document.getElementById('vd-sub-url').value.trim();
+  const jsonText = document.getElementById('vd-sub-json').value.trim();
+  const box = document.getElementById('vd-sub-result');
+  
+  if(!url && !jsonText){ alert('请输入订阅URL或粘贴JSON'); return; }
+  
+  box.innerHTML = '<div class="vd-empty" style="padding:20px;">⏳ 正在下载和解析订阅...</div>';
+  
+  let data = {};
+  if(url) data.url = url;
+  if(jsonText){
+    try { JSON.parse(jsonText); data.json_data = jsonText; }
+    catch(e){ /* 可能是URL里带的JSON，让后端处理 */ }
+  }
+  
+  const r = await vdApi('POST','/api/sources/import', data);
+  
+  if(r.success){
+    const skipped = r.skipped || [];
+    let skippedHtml = '';
+    if(skipped.length > 0){
+      skippedHtml = '<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:12px;color:#6b7280;">⚠️ 跳过 ' + skipped.length + ' 个（点击查看）</summary>' +
+        '<div style="margin-top:8px;font-size:12px;color:#9ca3af;max-height:200px;overflow-y:auto;background:#f9fafb;padding:10px;border-radius:6px;">' +
+        skipped.join('<br>') + '</div></details>';
+    }
+    
+    box.innerHTML = '<div style="background:#d1fae5;color:#065f46;padding:12px;border-radius:8px;font-size:13px;">' +
+      '✅ <b>成功导入 ' + r.imported + ' 个源！</b> (从 ' + (r.total_found||0) + ' 个中筛选)' +
+      '</div>' + skippedHtml;
+    
+    // 清空输入
+    document.getElementById('vd-sub-url').value = '';
+    document.getElementById('vd-sub-json').value = '';
+    
+    vdLoadSources();
+    vdCheckSystem();
+  }else{
+    box.innerHTML = '<div style="background:#fee2e2;color:#991b1b;padding:12px;border-radius:8px;font-size:13px;">❌ ' + (r.error||'导入失败') + '</div>';
+  }
+}
+
+// ========== 搜索 ==========
+function vdRenderSrcPicker(){
+  const enabled = vdSources.filter(s=>s.enabled);
+  const allId = 'all_' + Date.now();
+  const html = '<div class="vd-src-chip ' + (vdSelectedSrcs===null?'selected':'') + '" onclick="vdSetSrc(null, this)">🌐 全部 (' + enabled.length + ')</div>' +
+    enabled.map(s=>
+      '<div class="vd-src-chip ' + (vdSelectedSrcs?.includes(s.id)?'selected':'') + '" onclick="vdSetSrc(\'' + s.id + '\', this)">' + s.name + '</div>'
+    ).join('');
+  document.getElementById('vd-src-picker').innerHTML = html;
+}
+
+function vdSetSrc(id, el){
+  if(id === null){
+    vdSelectedSrcs = null;
+  }else{
+    if(!vdSelectedSrcs) vdSelectedSrcs = [];
+    const i = vdSelectedSrcs.indexOf(id);
+    if(i >= 0) vdSelectedSrcs.splice(i, 1);
+    else vdSelectedSrcs.push(id);
+    if(!vdSelectedSrcs.length) vdSelectedSrcs = null;
+  }
+  document.querySelectorAll('#vd-src-picker .vd-src-chip').forEach((c,i)=>{
+    const isAll = i === 0;
+    c.classList.remove('selected');
+    if(isAll && vdSelectedSrcs === null) c.classList.add('selected');
+    if(!isAll && vdSelectedSrcs?.includes(enabledIds[i-1])) c.classList.add('selected');
+  });
+  // 简化处理: 重新渲染
+  vdRenderSrcPicker();
+  // 标记选中
+  document.querySelectorAll('#vd-src-picker .vd-src-chip').forEach((el2,i)=>{
+    el2.classList.remove('selected');
+    if(i === 0){ if(vdSelectedSrcs===null) el2.classList.add('selected'); }
+    else{ const s = vdSources.filter(x=>x.enabled)[i-1]; if(s && vdSelectedSrcs?.includes(s.id)) el2.classList.add('selected'); }
+  });
+}
+
+async function vdDoSearch(){
+  const kw = document.getElementById('vd-search-kw').value.trim();
+  if(!kw){alert('请输入关键词');return;}
+  const box = document.getElementById('vd-search-results');
+  box.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">⏳</div>多源并发搜索中...</div>';
+  
+  let url = '/api/search?keyword=' + encodeURIComponent(kw);
+  if(vdSelectedSrcs && vdSelectedSrcs.length){
+    url += '&sources=' + vdSelectedSrcs.join(',');
+  }
+  
+  const r = await vdApi('GET', url);
+  document.getElementById('vd-search-count').textContent = '(' + r.count + ' 条)';
+  
+  if(r.results && r.results.length > 0){
+    box.innerHTML = '<div class="vd-cards">' + r.results.map(item => {
+      const pic = item.pic ? '<img src="' + item.pic + '" onerror="this.parentElement.innerHTML=\'🎬\'">' : '🎬';
+      const tags = [
+        item.type ? '<span class="vd-badge vd-b-info">' + item.type + '</span>' : '',
+        item.year ? '<span class="vd-badge vd-b-warn">' + item.year + '</span>' : '',
+        item.source_name ? '<span class="vd-src-tag">📚 ' + item.source_name + '</span>' : ''
+      ].join('');
+      return '<div class="vd-card" onclick="vdShowDetail(\'' + item.vod_id + '\', \'' + item.source_id + '\', ' + JSON.stringify(item).replace(/'/g,'&#39;') + ')">' +
+        '<div class="vd-card-pic">' + pic + '</div>' +
+        '<div class="vd-card-body">' +
+          '<div class="vd-card-name">' + item.name + '</div>' +
+          '<div class="vd-card-meta" style="margin-top:4px;">' + tags + '</div>' +
+          (item.remarks ? '<div class="vd-card-meta" style="margin-top:2px;max-height:16px;overflow:hidden;">' + item.remarks + '</div>' : '') +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>';
+  }else{
+    box.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">😕</div>未找到结果，请尝试其他关键词或切换源</div>';
+  }
+}
+
+// ========== 详情 ==========
+async function vdShowDetail(vodId, sourceId, item){
+  const src = vdSources.find(s=>s.id===sourceId);
+  if(!src){alert('源不存在');return;}
+  const m = document.getElementById('vd-modal');
+  document.getElementById('vd-modal-title').textContent = '加载中...';
+  m.classList.add('show');
+  
+  const r = await vdApi('GET','/api/detail?id=' + vodId + '&source=' + sourceId);
+  if(r.detail){
+    const d = r.detail;
+    document.getElementById('vd-modal-title').textContent = (d.vod_name||item.name) + ' - ' + (d.type_name||'');
+    document.getElementById('vd-modal-detail').innerHTML = 
+      '<div style="display:flex;gap:14px;">' +
+        (d.vod_pic ? '<img src="' + d.vod_pic + '" style="width:110px;height:150px;object-fit:cover;border-radius:8px;flex-shrink:0;" onerror="this.style.display=\'none\'">' : 
+        '<div style="width:110px;height:150px;background:#f3f4f6;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:36px;color:#9ca3af;flex-shrink:0;">🎬</div>') +
+        '<div style="flex:1;font-size:13px;line-height:1.9;">' +
+          '<div><b>📚 源:</b> ' + r.source_name + '</div>' +
+          '<div><b>🎬 类型:</b> ' + (d.type_name||'-') + '</div>' +
+          '<div><b>📅 年份:</b> ' + (d.vod_year||'-') + '</div>' +
+          '<div><b>🌍 地区:</b> ' + (d.vod_area||'-') + '</div>' +
+          '<div><b>🎥 导演:</b> ' + (d.vod_director||'-') + '</div>' +
+          '<div><b>⭐ 主演:</b> ' + (d.vod_actor||'-') + '</div>' +
+          (d.vod_content ? '<div style="margin-top:8px;color:#6b7280;font-size:12px;max-height:80px;overflow:hidden;">' + d.vod_content.slice(0,120) + '...</div>' : '') +
+        '</div>' +
+      '</div>';
+    
+    vdEpisodes = r.episodes || [];
+    document.getElementById('vd-modal-count').textContent = '(共 ' + vdEpisodes.length + ' 集)';
+    
+    if(vdEpisodes.length === 0){
+      document.getElementById('vd-modal-ep').innerHTML = '<div class="vd-empty" style="padding:30px;"><div class="vd-empty-icon">😔</div>❌ 未解析到播放列表</div>';
+      return;
+    }
+    
+    document.getElementById('vd-modal-ep').innerHTML = vdEpisodes.map((ep,i)=>
+      '<div class="vd-ep">' +
+        '<input type="checkbox" id="vd-ep-' + i + '">' +
+        '<div class="vd-ep-info">' +
+          '<div class="vd-ep-name">' + ep.source + ' - ' + ep.name + '</div>' +
+          '<div class="vd-ep-url">' + ep.url + '</div>' +
+        '</div>' +
+        (ep.is_m3u8 ? '<span class="vd-ep-tag vd-tag-hls">🎞️ HLS</span>' : '') +
+        '<button class="vd-btn vd-btn-xs vd-btn-primary" onclick="vdOneDownload(' + i + ')">⬇️</button>' +
+      '</div>'
+    ).join('');
+  }else{
+    document.getElementById('vd-modal-detail').innerHTML = '<div class="vd-empty">❌ 加载失败</div>';
+    document.getElementById('vd-modal-ep').innerHTML = '';
+  }
+}
+
+function vdEpSelect(mode){
+  vdEpisodes.forEach((_,i)=>{
+    const cb = document.getElementById('vd-ep-'+i);
+    if(!cb) return;
+    cb.checked = mode==='all' || (mode==='hls' && vdEpisodes[i].is_m3u8);
+  });
+}
+
+async function vdOneDownload(i){
+  const ep = vdEpisodes[i];
+  const r = await vdApi('POST','/api/download',{url:ep.url,name:ep.name+' - '+ep.source});
+  if(r.success){
+    document.getElementById('vd-modal').classList.remove('show');
+    alert('✅ 已添加下载');
+    vdTab('tasks');
+  }else{
+    alert('❌ 失败: ' + (r.error||''));
+  }
+}
+
+async function vdEpBatchDownload(){
+  const chosen = [];
+  vdEpisodes.forEach((ep,i)=>{ if(document.getElementById('vd-ep-'+i)?.checked) chosen.push(ep); });
+  if(!chosen.length){alert('请先勾选');return;}
+  const r = await vdApi('POST','/api/download-batch',{episodes:chosen.map(e=>({url:e.url,name:e.name+' - '+e.source}))});
+  if(r.success){
+    document.getElementById('vd-modal').classList.remove('show');
+    alert('✅ 已添加 ' + r.count + ' 个任务');
+    vdTab('tasks');
+  }
+}
+
+// ========== 直链下载 ==========
+async function vdAddDirect(){
+  const url = document.getElementById('vd-dl-url').value.trim();
+  const name = document.getElementById('vd-dl-name').value.trim();
+  const engine = document.getElementById('vd-dl-engine').value;
+  if(!url){alert('请输入URL');return;}
+  const r = await vdApi('POST','/api/download',{url,name,engine});
+  if(r.success){
+    document.getElementById('vd-dl-url').value = '';
+    document.getElementById('vd-dl-name').value = '';
+    alert('✅ 已添加下载');
+    vdTab('tasks');
+  }else alert('❌ ' + (r.error||''));
+}
+
+async function vdBatchAdd(){
+  const text = document.getElementById('vd-batch').value.trim();
+  if(!text) return;
+  const eps = [];
+  for(const line of text.split('\n')){
+    const t = line.trim();
+    if(!t) continue;
+    let name, url;
+    if(t.includes('|')){ [name,url] = t.split('|',2); }
+    else { url = t; name = url.split('/').pop().slice(0,40); }
+    if(url.startsWith('http')) eps.push({url:url.trim(),name:(name||'').trim()});
+  }
+  if(!eps.length){alert('未解析到有效URL');return;}
+  const r = await vdApi('POST','/api/download-batch',{episodes:eps});
+  if(r.success){
+    document.getElementById('vd-batch').value = '';
+    alert('✅ 已添加 ' + r.count + ' 个任务');
+    vdTab('tasks');
+  }
+}
+
+// ========== 任务管理 ==========
+async function vdLoadTasks(){
+  const r = await vdApi('GET','/api/tasks');
+  const tasks = r.tasks || [];
+  
+  document.getElementById('vd-stats-total').textContent = tasks.length;
+  document.getElementById('vd-stats-running').textContent = r.running || 0;
+  document.getElementById('vd-stats-done').textContent = r.completed || 0;
+  document.getElementById('vd-stats-fail').textContent = r.failed || 0;
+  
+  const list = document.getElementById('vd-task-list');
+  if(!tasks.length){
+    list.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">📭</div>暂无下载任务</div>';
+    return;
+  }
+  
+  list.innerHTML = tasks.map(t => {
+    const sm = {
+      downloading: ['vd-s-dl','🎬 下载中'], completed: ['vd-s-done','✅ 已完成'],
+      failed: ['vd-s-fail','❌ 失败'], cancelled: ['vd-s-fail','🚫 已取消'],
+      paused: ['vd-s-pause','⏸ 已暂停'], pending: ['vd-s-pend','⏳ 等待中'],
+      merging: ['vd-s-dl','🔄 合成中']
+    };
+    const [sCls, sTxt] = sm[t.status] || ['vd-s-pend', t.status];
+    const pbCls = t.status==='completed'?'done':t.status==='failed'?'fail':'';
+    const engineIcon = t.engine==='ffmpeg' ? '🎞️' : '🚀';
+    const errBox = t.error ? '<div style="color:#dc2626;font-size:12px;margin-top:6px;padding:6px 10px;background:#fee2e2;border-radius:6px;max-height:60px;overflow:hidden;word-break:break-all;">❌ ' + t.error.replace(/\n/g,' | ').slice(0,150) + '</div>' : '';
+    
+    return '<div class="vd-task">' +
+      '<div class="vd-task-head">' +
+        '<div style="flex:1;min-width:0;">' +
+          '<div class="vd-task-title">' + engineIcon + ' ' + t.name + '</div>' +
+          '<div class="vd-task-meta">' + t.added_time + ' · ' + t.engine.toUpperCase() + '</div>' +
+        '</div>' +
+        '<span class="vd-status ' + sCls + '">' + sTxt + '</span>' +
+      '</div>' +
+      (t.status !== 'failed' && t.status !== 'cancelled' ? 
+        '<div class="vd-progress"><div class="vd-progress-bar ' + pbCls + '" style="width:' + (t.progress||0) + '%">' + (t.progress||0) + '%</div></div>' : '') +
+      '<div class="vd-task-foot">' +
+        '<span>📊 ' + (t.progress||0) + '% · 💾 ' + (t.file_size?(t.file_size/1024/1024).toFixed(1)+'MB':'--') + ' · ⚡ ' + (t.speed||'0 B/s') + '</span>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+          (t.status==='downloading' ? '<button class="vd-btn vd-btn-xs vd-btn-warn" onclick="vdPause(\'' + t.id + '\')">⏸ 暂停</button>' : '') +
+          (t.status==='paused' ? '<button class="vd-btn vd-btn-xs vd-btn-success" onclick="vdResume(\'' + t.id + '\')">▶ 继续</button>' : '') +
+          (t.status==='failed' ? '<button class="vd-btn vd-btn-xs vd-btn-gray" onclick="vdShowLog(\'' + t.id + '\')">📝 日志</button>' : '') +
+          (t.status==='downloading'||t.status==='paused'||t.status==='pending'||t.status==='merging' ? '<button class="vd-btn vd-btn-xs vd-btn-danger" onclick="vdCancel(\'' + t.id + '\')">✖ 取消</button>' : '') +
+        '</div>' +
+      '</div>' +
+      errBox +
+    '</div>';
+  }).join('');
+}
+
+async function vdPause(id){await vdApi('POST','/api/pause',{id});vdLoadTasks();}
+async function vdResume(id){await vdApi('POST','/api/resume',{id});vdLoadTasks();}
+async function vdCancel(id){if(!confirm('确定取消？'))return;await vdApi('POST','/api/cancel',{id});vdLoadTasks();}
+async function vdClearDone(){if(!confirm('清除已完成/失败任务？'))return;await vdApi('GET','/api/clear');vdLoadTasks();}
+
+async function vdShowLog(id){
+  const r = await vdApi('GET','/api/log?id=' + id);
+  document.getElementById('vd-log-content').textContent = r.log || '无日志';
+  document.getElementById('vd-log-modal').classList.add('show');
+}
+
+// ========== 设置 ==========
+async function vdLoadConfig(){
+  const r = await vdApi('GET','/api/config');
+  if(r.config){
+    document.getElementById('vd-cfg-path').value = r.config.download_path || '';
+    document.getElementById('vd-cfg-port').value = r.config.api_port || '8899';
+    const setSel = (id,val)=>{const s=document.getElementById(id);for(let o of s.options)if(o.value===val)o.selected=true;};
+    setSel('vd-cfg-ffthreads', r.config.ffmpeg_threads || '2');
+    setSel('vd-cfg-threads', r.config.thread_num || '4');
+  }
+}
+
+async function vdSaveConfig(){
+  const cfg = {
+    download_path: document.getElementById('vd-cfg-path').value,
+    api_port: document.getElementById('vd-cfg-port').value,
+    ffmpeg_threads: document.getElementById('vd-cfg-ffthreads').value,
+    thread_num: document.getElementById('vd-cfg-threads').value,
+  };
+  const r = await vdApi('POST','/api/config',cfg);
+  alert(r.success?'✅ 保存成功':'❌ 保存失败');
+}
+
+function vdRestart(){
+  fetch('<%=luci.dispatcher.build_url("admin", "services", "videodownload", "start")%>').then(()=>{
+    alert('✅ 已请求重启');
+    setTimeout(vdCheckSystem,1500);
+  });
+}
+
+// ========== 实时日志 ==========
+async function vdLoadLogs(){
+  const filter = document.getElementById('vd-log-filter')?.value || '';
+  const r = await vdApi('GET','/logs?n=200' + (filter ? '&task_id='+filter : ''));
+  const box = document.getElementById('vd-log-box');
+  if(!box || !r.logs) return;
+  
+  // 保留自动滚动到底部
+  const wasBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  
+  // 渲染
+  box.innerHTML = r.logs.map(l => {
+    if(l.status){
+      // 状态行 (高亮)
+      const cls = l.status==='completed'?'color:#10b981;':
+                  l.status==='failed'?'color:#ef4444;':
+                  l.status==='merging'?'color:#f59e0b;':
+                  l.status==='downloading'?'color:#3b82f6;':'';
+      return `<div style="${cls}margin-bottom:3px;font-weight:500;">${l.t?'['+l.t+'] ':''}<b>[${l.status.toUpperCase()}]</b> ${l.name} - ${l.progress}% - ${l.speed} - ${l.size}</div>`;
+    }else{
+      // 日志行 (灰色)
+      return `<div style="color:#9ca3af;font-size:11px;padding-left:12px;">${l.t?'['+l.t+'] ':''}${l.line.replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))}</div>`;
+    }
+  }).join('');
+  
+  if(wasBottom) box.scrollTop = box.scrollHeight;
+  
+  // 更新过滤器
+  vdUpdateLogFilter();
+}
+
+function vdToggleAutoLog(){
+  vdAutoLog = !vdAutoLog;
+  const btn = document.getElementById('vd-log-auto-btn');
+  if(btn) btn.textContent = vdAutoLog ? '⏸ 暂停自动' : '▶ 开启自动';
+}
+
+async function vdUpdateLogFilter(){
+  const r = await vdApi('GET','/tasks');
+  const sel = document.getElementById('vd-log-filter');
+  if(!sel || !r.tasks) return;
+  const cur = sel.value;
+  const running = r.tasks.filter(t=>['downloading','merging','pending'].includes(t.status));
+  sel.innerHTML = '<option value="">全部任务 ('+r.tasks.length+')</option>' +
+    running.map(t => `<option value="${t.id}" ${t.id===cur?'selected':''}>${t.name} [${t.status}]</option>`).join('');
+}
+
+async function vdLoadSpeedMonitor(){
+  const r = await vdApi('GET','/tasks');
+  const wrap = document.getElementById('vd-speed-monitor');
+  if(!wrap) return;
+  const running = r.tasks.filter(t=>['downloading','merging'].includes(t.status));
+  if(!running.length){
+    wrap.innerHTML = '<div class="vd-empty" style="padding:20px;"><div class="vd-empty-icon">📡</div>当前没有下载任务</div>';
+    return;
+  }
+  wrap.innerHTML = running.map(t => {
+    const barColor = t.status==='merging'?'#f59e0b':'linear-gradient(90deg,#3b82f6,#7c3aed)';
+    return '<div style="margin-bottom:16px;">' +
+      '<div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px;">' +
+        '<b>🎞️ ' + t.name + '</b>' +
+        '<span style="color:#6b7280;">' + t.status + ' · ' + (t.progress||0) + '% · ' + (t.speed||'0 B/s') + ' · 💾 ' + (t.file_size?(t.file_size/1024/1024).toFixed(1)+'MB':'--') + '</span>' +
+      '</div>' +
+      '<div class="vd-progress" style="height:14px;"><div class="vd-progress-bar" style="width:' + (t.progress||0) + '%;background:' + barColor + ';font-size:11px;">' + (t.progress||0) + '%</div></div>' +
+    '</div>';
+  }).join('');
+}
+
+// ========== 初始化 ==========
+vdCheckSystem();
+setInterval(vdCheckSystem, 15000);
+setInterval(()=>{
+  const a = document.querySelector('.vd-tab.active');
+  if(a && a.textContent.includes('任务')) vdLoadTasks();
+  if(a && a.textContent.includes('日志') && vdAutoLog){ vdLoadLogs(); vdLoadSpeedMonitor(); }
+}, 2000);
+</script>
