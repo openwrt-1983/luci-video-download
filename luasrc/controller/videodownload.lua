@@ -6,10 +6,7 @@ OpenWrt 影视下载管理界面
 module("luci.controller.videodownload", package.seeall)
 
 function index()
-	entry({"admin", "services", "videodownload"}, firstchild(), _("影视下载"), 60).dependent = false
-	entry({"admin", "services", "videodownload", "status"}, template("videodownload/status"), _("下载管理"), 1)
-	entry({"admin", "services", "videodownload", "search"}, template("videodownload/search"), _("影视搜索"), 2)
-	entry({"admin", "services", "videodownload", "config"}, template("videodownload/config"), _("设置"), 3)
+	entry({"admin", "services", "videodownload"}, template("videodownload/htm"), _("影视下载"), 60).dependent = false
 	
 	-- API endpoints
 	entry({"admin", "services", "videodownload", "api"}, call("api_handler")).leaf = true
@@ -53,10 +50,14 @@ function api_handler()
 	-- 发送请求
 	local cmd
 	if method == "POST" then
+		-- 用 printf 避免 shell 转义问题
+		local tmpfile = os.tmpname()
+		local f = io.open(tmpfile, "w")
+		f:write(body)
+		f:close()
 		cmd = string.format(
-			'curl -s -X POST -H "Content-Type: application/json" -d %s "%s"',
-			luci.jsonc.stringify(body),
-			url
+			'curl -s -X POST -H "Content-Type: application/json" -d @%s "%s" && rm -f %s',
+			tmpfile, url, tmpfile
 		)
 	else
 		cmd = string.format('curl -s "%s"', url)
@@ -72,7 +73,7 @@ function start_service()
 	local util = require("luci.util")
 	
 	util.exec("/etc/init.d/videodownload enable && /etc/init.d/videodownload start")
-	http.redirect(luci.dispatcher.build_url("admin", "services", "videodownload", "status"))
+	http.redirect(luci.dispatcher.build_url("admin", "services", "videodownload"))
 end
 
 function stop_service()
@@ -80,5 +81,5 @@ function stop_service()
 	local util = require("luci.util")
 	
 	util.exec("/etc/init.d/videodownload stop")
-	http.redirect(luci.dispatcher.build_url("admin", "services", "videodownload", "status"))
+	http.redirect(luci.dispatcher.build_url("admin", "services", "videodownload"))
 end
