@@ -572,6 +572,25 @@ def check_ffmpeg():
     except Exception:
         return False
 
+def parse_ffmpeg_progress_line(line):
+    """解析 ffmpeg -progress pipe:1 输出"""
+    result = {}
+    if '=' in line:
+        key, _, val = line.partition('=')
+        result[key.strip()] = val.strip()
+    return result
+
+def format_speed(bytes_per_sec):
+    try:
+        bps = float(bytes_per_sec)
+    except (ValueError, TypeError):
+        return "0 B/s"
+    for unit in ['B/s', 'KB/s', 'MB/s', 'GB/s']:
+        if bps < 1024:
+            return f"{bps:.1f} {unit}"
+        bps /= 1024
+    return f"{bps:.1f} PB/s"
+
 def download_with_ffmpeg(m3u8_url, output_path, task_id):
     """FFmpeg 全自动: 下载+解密+合成MP4 (ffmpeg已装时走这个)"""
     headers = (
@@ -595,25 +614,80 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id):
     ]
     
     log_file = open(os.path.join(LOG_DIR, f"{task_id}.log"), 'w')
+    start_time = time.time()
+    last_bytes = 0
+    last_time = start_time
     
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log_file,
                                 bufsize=1, universal_newlines=True)
         
-        for line in proc.stdout:
-            line = line.strip()
-            if line.startswith('progress=end'):
-                update_task(task_id, status='merging', last_update=time.strftime('%H:%M:%S'))
+        # 累积一个 progress 块 (ffmpeg 每 N 秒输出一批 key=value)
+        block = {}
+        
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                # 空行 = 一个 progress 块结束
+                if block:
+                    # 解析这个块
+                    if 'out_time_ms' in block:
+                        out_time_ms = int(block['out_time_ms']) / 1000000  # 秒
+                        # 估算总时长 假设视频约 1200 秒 (20分钟), 可从 log 里读但太麻烦
+                        # 用 out_time / total_seconds * 100
+                        estimated_total = 1200  # 默认 20 分钟
+                        progress = round(min(out_time_ms / estimated_total * 100, 99.9), 1)
+                    if 'size' in block:
+                        try:
+                            cur_size = int(block['size'])
+                            now = time.time()
+                            dt = now - last_time
+                            if dt >= 0.5:
+                                dbytes = cur_size - last_bytes
+                                speed_bps = dbytes / dt if dt > 0 else 0
+                                last_bytes = cur_size
+                                last_time = now
+                                update_task(task_id,
+                                           speed=format_speed(speed_bps),
+                                           file_size=cur_size)
+                        except (ValueError, KeyError):
+                            pass
+                    if 'progress' in block and block['progress'] == 'end':
+                        update_task(task_id, status='merging',
+                                   last_update=time.strftime('%H:%M:%S'))
+                    else:
+                        # 下载中
+                        if 'size' in block:
+                            update_task(task_id,
+                                       status='downloading',
+                                       progress=block.get('_progress', 0),
+                                       last_update=time.strftime('%H:%M:%S'))
+                block = {}
+                continue
+            
+            # 收集 progress 块
+            if '=' in line:
+                k, _, v = line.partition('=')
+                block[k.strip()] = v.strip()
+        
+        # 最后一个块
+        if block:
+            if 'progress' in block and block['progress'] == 'end':
+                update_task(task_id, status='merging')
         
         proc.wait()
         log_file.close()
         
+        elapsed = time.time() - start_time
+        
         if proc.returncode == 0 and os.path.exists(output_path):
             size = os.path.getsize(output_path)
             if size > 1024 * 1024:
+                avg_speed = size / elapsed if elapsed > 0 else 0
                 update_task(task_id, status='completed', progress=100,
-                           file_size=size, last_update=time.strftime('%H:%M:%S'))
-                print(f"[FFmpeg ✅] {output_path} ({format_size(size)})")
+                           file_size=size, last_update=time.strftime('%H:%M:%S'),
+                           speed=format_speed(avg_speed))
+                print(f"[FFmpeg ✅] {output_path} ({format_size(size)}, 用时{elapsed:.0f}s, 平均{format_speed(avg_speed)})")
             else:
                 os.remove(output_path)
                 update_task(task_id, status='failed', error='输出文件过小')
@@ -621,7 +695,7 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id):
             log_content = ""
             try:
                 with open(os.path.join(LOG_DIR, f"{task_id}.log")) as f:
-                    log_content = f.read()[-800:]
+                    log_content = f.read()[-1000:]
             except Exception:
                 pass
             update_task(task_id, status='failed',
@@ -1059,6 +1133,55 @@ class Handler(BaseHTTPRequestHandler):
                 with open(lp, 'r') as f:
                     return {"log": f.read()[-3000:]}
             return {"log": ""}
+        
+        elif path == '/api/logs':
+            """全局实时日志 - Tail 风格"""
+            # 参数: task_id (可选, 空=全局最新)
+            tid = params.get('task_id', [''])[0]
+            n = int(params.get('n', ['100'])[0])  # 行数
+            all_lines = []
+            
+            if tid:
+                # 指定任务的日志
+                lp = os.path.join(LOG_DIR, f"{tid}.log")
+                if os.path.exists(lp):
+                    with open(lp, 'r') as f:
+                        for line in f.readlines()[-n:]:
+                            all_lines.append({"t": "", "task": tid, "line": line.rstrip()})
+            else:
+                # 全局: 读所有 log 文件的最新内容 + 任务状态
+                tasks = load_tasks()
+                
+                # 1. 每个任务的状态行
+                for t in tasks[:50]:
+                    all_lines.append({
+                        "t": t.get('last_update', ''),
+                        "task": t['id'],
+                        "name": t['name'],
+                        "status": t['status'],
+                        "progress": t.get('progress', 0),
+                        "speed": t.get('speed', ''),
+                        "size": format_size(t.get('file_size', 0)),
+                        "line": f"[{t['status'].upper():12}] {t['name']} - {t.get('progress',0)}% - {t.get('speed','0 B/s')} - {format_size(t.get('file_size',0))}"
+                    })
+                
+                # 2. 每个运行中任务的日志 tail
+                for t in tasks:
+                    if t['status'] in ('downloading', 'merging', 'pending'):
+                        lp = os.path.join(LOG_DIR, f"{t['id']}.log")
+                        if os.path.exists(lp):
+                            try:
+                                with open(lp, 'r') as f:
+                                    lines = f.readlines()[-5:]
+                                for line in lines:
+                                    all_lines.append({
+                                        "t": "", "task": t['id'], "name": t['name'],
+                                        "line": line.rstrip()[:200]
+                                    })
+                            except Exception:
+                                pass
+            
+            return {"logs": all_lines, "count": len(all_lines)}
         
         elif path == '/api/config':
             read_config()
