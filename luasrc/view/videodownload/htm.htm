@@ -139,9 +139,9 @@
 
 /* ========== 模态框 ========== */
 /* 遮罩从 LuCI 顶部菜单栏下方开始（--vd-topbar-h 由 JS 自动探测），不遮挡 OP 顶部菜单 */
-.vd-wrap .vd-modal-bg { display: none; position: fixed; top: var(--vd-topbar-h, 0px); right: 0; bottom: 0; left: 0; background: rgba(0,0,0,0.5); z-index: 1000; padding: 20px; align-items: center; justify-content: center; }
+.vd-wrap .vd-modal-bg { display: none; position: fixed; top: var(--vd-topbar-h, 60px); right: 0; bottom: 0; left: 0; background: rgba(0,0,0,0.5); z-index: 900; padding: 20px; align-items: center; justify-content: center; }
 .vd-wrap .vd-modal-bg.show { display: flex; }
-.vd-wrap .vd-modal { background: #fff; border-radius: 14px; max-width: 860px; width: 100%; max-height: calc(100vh - var(--vd-topbar-h, 0px) - 40px); display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0,0,0,0.3); }
+.vd-wrap .vd-modal { background: #fff; border-radius: 14px; max-width: 860px; width: 100%; max-height: calc(100vh - var(--vd-topbar-h, 60px) - 40px); display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0,0,0,0.3); }
 .vd-wrap .vd-modal-head { padding: 16px 22px; border-bottom: 1px solid #f3f4f6; display: flex; justify-content: space-between; align-items: center; }
 .vd-wrap .vd-modal-head h3 { font-size: 16px; margin: 0; color: #111827; font-weight: 600; }
 .vd-wrap .vd-modal-body { padding: 20px 22px; overflow-y: auto; flex: 1; }
@@ -484,26 +484,29 @@
 
 <script>
 // ===== 探测 LuCI 顶部菜单栏高度, 让弹窗遮罩不遮挡 OP 顶部菜单 =====
-(function vdDetectTopbar(){
-  function apply(){
-    var h = 0;
-    // OpenWrt LuCI 常见顶栏选择器 (覆盖 bootstrap / material / iStoreOS 等主题)
-    var sels = ['#header', '.header', '#topbar', '.navbar', '.navbar-static-top',
-                '#mainmenu > .navbar', '.main-header', 'header.navbar', '[id="header"]'];
-    for (var i = 0; i < sels.length; i++) {
-      var el = document.querySelector(sels[i]);
-      if (el) {
-        var r = el.getBoundingClientRect();
-        // 只取贴在页面顶部、且宽度接近全屏的元素, 避免误判内容区元素
-        if (r.top <= 2 && r.width >= window.innerWidth * 0.6 && r.height > h) h = r.height;
-      }
+// 不依赖任何主题选择器: 从视口顶部逐行扫描, 找到内容区 .vd-wrap 真正开始的 y 坐标,
+// 该坐标以上的部分就是 OP 顶栏 (bootstrap / material / iStoreOS 全通用)
+window.vdRefreshTopbar = function(){
+  var wrap = document.querySelector('.vd-wrap');
+  var h = 0;
+  if (wrap) {
+    var x = Math.floor(window.innerWidth / 2);
+    for (var y = 0; y < 240; y++) {
+      var el;
+      try { el = document.elementFromPoint(x, y); } catch(e) { break; }
+      if (!el) break;
+      // 命中内容区(或其内容) => 这一行已经是内容, 上一行就是顶栏底边
+      if (el === wrap || wrap.contains(el)) { h = y; break; }
     }
-    document.documentElement.style.setProperty('--vd-topbar-h', Math.round(h) + 'px');
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
-  else apply();
-  window.addEventListener('resize', apply);
-})();
+  // 兜底: 扫描失败时用 OpenWrt bootstrap 主题顶栏标准高度 50px
+  if (h < 30) h = 50;
+  document.documentElement.style.setProperty('--vd-topbar-h', h + 'px');
+  return h;
+};
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', window.vdRefreshTopbar);
+else window.vdRefreshTopbar();
+window.addEventListener('resize', window.vdRefreshTopbar);
 
 const API = '<%=luci.dispatcher.build_url("admin", "services", "videodownload", "api")%>';
 let vdEpisodes = [];
@@ -644,6 +647,7 @@ function vdEditSource(id){
   document.getElementById('vd-edit-detail').value = s.detail_url || '';
   const sw = document.getElementById('vd-edit-enabled');
   sw.classList.toggle('on', s.enabled);
+  window.vdRefreshTopbar();
   document.getElementById('vd-edit-modal').classList.add('show');
 }
 
@@ -792,6 +796,7 @@ async function vdShowDetail(vodId, sourceId, item){
   if(!src){alert('源不存在');return;}
   const m = document.getElementById('vd-modal');
   document.getElementById('vd-modal-title').textContent = '加载中...';
+  window.vdRefreshTopbar();
   m.classList.add('show');
   
   const r = await vdApi('GET','/api/detail?id=' + vodId + '&source=' + sourceId);
@@ -966,6 +971,7 @@ async function vdClearDone(){if(!confirm('清除已完成/失败任务？'))retu
 async function vdShowLog(id){
   const r = await vdApi('GET','/api/log?id=' + id);
   document.getElementById('vd-log-content').textContent = r.log || '无日志';
+  window.vdRefreshTopbar();
   document.getElementById('vd-log-modal').classList.add('show');
 }
 
