@@ -16,6 +16,7 @@ import json
 import time
 import uuid
 import re
+import glob
 import shutil
 import subprocess
 import threading
@@ -609,6 +610,17 @@ def find_ffmpeg():
                     if (line.endswith("/ffmpeg") and os.path.isfile(line)
                             and os.access(line, os.X_OK)):
                         return line
+    except Exception:
+        pass
+
+    # 4) 任意 U 盘挂载点 (opkg --dest /mnt/任意名字 都能找到)
+    try:
+        for pattern in ("/mnt/*/usr/bin/ffmpeg", "/mnt/*/bin/ffmpeg",
+                        "/mnt/*/ffmpeg", "/opt/*/bin/ffmpeg",
+                        "/overlay/usr/bin/ffmpeg", "/jffs/usr/bin/ffmpeg"):
+            for c in sorted(glob.glob(pattern)):
+                if os.path.isfile(c) and os.access(c, os.X_OK):
+                    return c
     except Exception:
         pass
 
@@ -1242,9 +1254,17 @@ class Handler(BaseHTTPRequestHandler):
         
         elif path == '/api/system':
             _ff = find_ffmpeg()
+            _ff_ok = bool(_ff and check_ffmpeg())
+            if _ff_ok:
+                _ff_hint = _ff
+            elif _ff:
+                _ff_hint = "找到 %s 但无法执行, 请检查文件权限" % _ff
+            else:
+                _ff_hint = "未在 PATH / 常见路径 / opkg 记录 / U盘挂载点找到 ffmpeg"
             return {
-                "ffmpeg_installed": bool(_ff and check_ffmpeg()),
+                "ffmpeg_installed": _ff_ok,
                 "ffmpeg_path": _ff or "",
+                "ffmpeg_hint": _ff_hint,
                 "python_ok": True,
                 "download_path": config.get('download_path', DEFAULT_DOWNLOAD_PATH),
                 "sources_count": len(load_sources()),
@@ -1378,8 +1398,7 @@ def run_server(host='127.0.0.1', port=8899):
     read_config()
     ensure_state_dir()
     
-    if config.get('auto_start', '1') == '1':
-        start_aria2c_if_needed()
+    # v3.2 起直链下载统一走 Python, aria2 已移除, 不再启动
     
     print(f"\n{'='*55}")
     print(f"  🎬 OpenWrt Video Downloader v3.0")
@@ -1388,7 +1407,7 @@ def run_server(host='127.0.0.1', port=8899):
     print(f"  🔧 源:     {len(load_sources())} 个 ({len(get_enabled_sources())} 启用)")
     _ff = find_ffmpeg()
     print(f"  🎞️ FFmpeg: {'✅ ' + subprocess.run([_ff,'-version'],capture_output=True).stdout.decode(errors='ignore').splitlines()[0] if _ff else '❌ 未安装'}")
-    print(f"  🚀 aria2c: {'✅ 运行中' if aria2c_running else ('❌ ' + ('未安装' if not subprocess.run(['which','aria2c'],capture_output=True).returncode else '未启动'))}")
+    print(f"  🚀 aria2c: 已移除 (v3.2 起直链走 Python)")
     print(f"{'='*55}\n")
     
     server = HTTPServer((host, port), Handler)

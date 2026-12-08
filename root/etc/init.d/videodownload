@@ -32,7 +32,6 @@ start_service() {
 stop_service() {
 	echo "Stopping Video Downloader..."
 	killall video_downloader.py 2>/dev/null
-	killall aria2c 2>/dev/null
 }
 
 service_triggers() {
