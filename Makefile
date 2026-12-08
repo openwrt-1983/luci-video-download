@@ -1,39 +1,38 @@
 #
-# OpenWrt Video Downloader v3.1
-# 极简依赖: python3 (必须) + ffmpeg (可选，加密HLS需要)
+# OpenWrt luci-video-download v3.2.0
+# 包名: luci-video-download (ipk文件名由此决定)
+# 内部 UCI/init.d/LUCI 路径保持 videodownload 以兼容升级
 #
 
 include $(TOPDIR)/rules.mk
 
-PKG_NAME:=videodownload
-PKG_VERSION:=3.1.0
+PKG_NAME:=luci-video-download
+PKG_VERSION:=3.2.0
 PKG_RELEASE:=1
 
-PKG_MAINTAINER:=Video Downloader
+PKG_MAINTAINER:=openwrt-1983
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
 
-define Package/videodownload
+define Package/luci-video-download
   SECTION:=utils
   CATEGORY:=Utilities
-  TITLE:=OpenWrt Video Downloader (极简版)
+  TITLE:=OpenWrt Video Downloader
   DESCRIPTION:=\
-    极简影视下载工具，只为下载而生。\n\
-    - Python 纯代码下载 (无需额外依赖)\n\
-    - FFmpeg 可选: 有则自动解密+HLS合并成MP4\n\
-    - 无加密HLS: 直接下载合并成.ts\n\
-    - 多源聚合搜索，支持TVBox订阅导入\n\
-    - LUCI Web界面，批量下载整部剧\n\
-    - 下载完成局域网共享给电视播放
+    多源聚合影视下载工具。\n\
+    - 多源并发搜索 (最多99个源)\n\
+    - TVBox 订阅一键导入\n\
+    - FFmpeg 全自动 m3u8 解密+下载+合并成MP4\n\
+    - LUCI Web界面, 批量下载整部剧\n\
+    - 下载到局域网共享给电视播放
   DEPENDS:=+python3-light +python3-urllib +ffmpeg +luci
 endef
 
-define Package/videodownload/description
-  Minimal video downloader for OpenWrt.
-  Core deps: python3 (required).
-  Optional: ffmpeg (for encrypted HLS/m3u8 auto decrypt + merge to MP4).
-  Plain Python works for all unencrypted HLS and direct links.
+define Package/luci-video-download/description
+  Multi-source video downloader for OpenWrt.
+  FFmpeg auto decrypt + merge HLS/m3u8 to MP4.
+  LUCI web interface, supports TVBox subscription import.
 endef
 
 define Build/Prepare
@@ -44,7 +43,7 @@ define Build/Compile
 	:
 endef
 
-define Package/videodownload/install
+define Package/luci-video-download/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) ./files/video_downloader.py $(1)/usr/bin/
 	
@@ -61,21 +60,20 @@ define Package/videodownload/install
 	$(INSTALL_DATA) ./luasrc/view/videodownload/htm.htm $(1)/usr/lib/lua/luci/view/videodownload/
 endef
 
-define Package/videodownload/postinst
+define Package/luci-video-download/postinst
 #!/bin/sh
 DEFAULT_PATH="/mnt/sdb1/downloads"
 [ ! -d "$DEFAULT_PATH" ] && mkdir -p "$DEFAULT_PATH"
 /etc/init.d/videodownload enable 2>/dev/null
 /etc/init.d/videodownload start 2>/dev/null
-echo "Video Downloader v3.1 installed!"
-echo "Core: python3. Optional: ffmpeg for encrypted HLS."
+echo "luci-video-download v3.2.0 installed!"
 echo "Access: LUCI -> Services -> 影视下载"
 endef
 
-define Package/videodownload/prerm
+define Package/luci-video-download/prerm
 #!/bin/sh
 /etc/init.d/videodownload stop 2>/dev/null
 /etc/init.d/videodownload disable 2>/dev/null
 endef
 
-$(eval $(call BuildPackage,videodownload))
+$(eval $(call BuildPackage,luci-video-download))
