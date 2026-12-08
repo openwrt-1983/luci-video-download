@@ -1,0 +1,180 @@
+#!/bin/sh
+# ================================================================
+# 在路由器上生成 luci-video-download 的 ipk
+# 用法: wget -O - https://raw.githubusercontent.com/openwrt-1983/luci-video-download/main/build-ipk-on-router.sh | sh
+# 然后: opkg install /tmp/luci-video-download_3.2.0-1_all.ipk
+# ================================================================
+set -e
+
+REPO="https://raw.githubusercontent.com/openwrt-1983/luci-video-download/main"
+PKG_NAME="luci-video-download"
+PKG_VER="3.2.0-1"
+WORK=/tmp/lvd-build
+
+echo "=========================================="
+echo "  🎬 在路由器上打 ipk"
+echo "=========================================="
+echo ""
+
+# ===== 1. 装工具 =====
+echo "📦 装依赖 (opkg + tar + xz)..."
+opkg update 2>/dev/null || true
+opkg install tar xz 2>/dev/null || true
+opkg install python3-light python3-urllib ffmpeg luci-base 2>&1 | tail -2
+echo "  ✅"
+
+# ===== 2. 下载源码 =====
+echo ""
+echo "📥 下载源码..."
+rm -rf "$WORK" && mkdir -p "$WORK/pkg/DEBIAN" \
+  "$WORK/pkg/usr/bin" \
+  "$WORK/pkg/etc/init.d" \
+  "$WORK/pkg/etc/config" \
+  "$WORK/pkg/usr/lib/lua/luci/controller" \
+  "$WORK/pkg/usr/lib/lua/luci/view/videodownload"
+
+download() {
+  wget -q -O "$2" "$1" || curl -sL "$1" -o "$2" || { echo "❌ 下载 $1 失败"; exit 1; }
+}
+
+download "$REPO/files/video_downloader.py"           "$WORK/pkg/usr/bin/video_downloader.py"
+download "$REPO/root/etc/init.d/videodownload"       "$WORK/pkg/etc/init.d/videodownload"
+download "$REPO/root/etc/config/videodownload"       "$WORK/pkg/etc/config/videodownload"
+download "$REPO/luasrc/controller/videodownload.lua" "$WORK/pkg/usr/lib/lua/luci/controller/videodownload.lua"
+download "$REPO/luasrc/view/videodownload/htm.htm"   "$WORK/pkg/usr/lib/lua/luci/view/videodownload/htm.htm"
+echo "  ✅"
+
+# ===== 3. 设置权限 =====
+echo ""
+echo "🔧 设置权限..."
+chmod 755 "$WORK/pkg/usr/bin/video_downloader.py"
+chmod 755 "$WORK/pkg/etc/init.d/videodownload"
+chmod 644 "$WORK/pkg/etc/config/videodownload"
+chmod 644 "$WORK/pkg/usr/lib/lua/luci/controller/videodownload.lua"
+chmod 644 "$WORK/pkg/usr/lib/lua/luci/view/videodownload/htm.htm"
+echo "  ✅"
+
+# ===== 4. 写 control =====
+echo ""
+echo "📝 写 DEBIAN/control..."
+
+total_size=$(du -sb "$WORK/pkg" --exclude="$WORK/pkg/DEBIAN" 2>/dev/null | cut -f1 || echo 95000)
+installed_kb=$((total_size / 1024))
+
+cat > "$WORK/pkg/DEBIAN/control" << EOF
+Package: $PKG_NAME
+Version: $PKG_VER
+Section: luci
+Priority: optional
+Architecture: all
+Maintainer: openwrt-1983
+Installed-Size: $installed_kb
+Depends: python3-light, python3-urllib, ffmpeg, luci-base
+Source: https://github.com/openwrt-1983/luci-video-download
+Description: OpenWrt Video Downloader
+ Multi-source video downloader with LUCI web interface.
+ FFmpeg auto m3u8 decrypt and merge to MP4. TVBox subscription import.
+ Download to NAS/USB, playback on TV via LAN share.
+EOF
+
+# postinst
+cat > "$WORK/pkg/DEBIAN/postinst" << 'EOF'
+#!/bin/sh
+[ ! -d /mnt/sdb1/downloads ] && mkdir -p /mnt/sdb1/downloads
+/etc/init.d/videodownload enable 2>/dev/null
+/etc/init.d/videodownload start 2>/dev/null
+exit 0
+EOF
+chmod 755 "$WORK/pkg/DEBIAN/postinst"
+
+# prerm
+cat > "$WORK/pkg/DEBIAN/prerm" << 'EOF'
+#!/bin/sh
+/etc/init.d/videodownload stop 2>/dev/null
+/etc/init.d/videodownload disable 2>/dev/null
+killall video_downloader.py 2>/dev/null || true
+exit 0
+EOF
+chmod 755 "$WORK/pkg/DEBIAN/prerm"
+echo "  ✅"
+
+# ===== 5. 打 ipk =====
+echo ""
+echo "📦 打 ipk (路由器原生)..."
+
+cd "$WORK"
+
+# 强制 root:root owner
+OWNER=0
+GROUP=0
+
+# 判断路由器上的 tar 支持什么压缩
+if tar --help 2>&1 | grep -q "\-J"; then
+    USE_XZ=true
+    echo "  用 xz 压缩"
+else
+    USE_XZ=false
+    echo "  用 gz 压缩 (路由器 tar 不支持 xz)"
+fi
+
+# control.tar
+if [ "$USE_XZ" = true ]; then
+    tar --owner=$OWNER --group=$GROUP --mtime=@0 -cJf control.tar.xz -C "$WORK/pkg/DEBIAN" control postinst prerm
+else
+    tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf control.tar.gz -C "$WORK/pkg/DEBIAN" control postinst prerm
+fi
+
+# data.tar
+if [ "$USE_XZ" = true ]; then
+    tar --owner=$OWNER --group=$GROUP --mtime=@0 -cJf data.tar.xz -C "$WORK/pkg" usr etc
+else
+    tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf data.tar.gz -C "$WORK/pkg" usr etc
+fi
+
+# debian-binary
+printf '2.0\n' > debian-binary
+
+# ar 打包
+OUT_IPK="/tmp/${PKG_NAME}_${PKG_VER}_all.ipk"
+rm -f "$OUT_IPK"
+
+if [ "$USE_XZ" = true ]; then
+    ar rcs "$OUT_IPK" debian-binary control.tar.xz data.tar.xz
+else
+    ar rcs "$OUT_IPK" debian-binary control.tar.gz data.tar.gz
+fi
+
+echo "  ✅ $OUT_IPK"
+ls -lh "$OUT_IPK"
+
+# ===== 6. 验证 =====
+echo ""
+echo "🔍 验证..."
+ar t "$OUT_IPK"
+echo ""
+
+# ===== 7. 可选: 直接安装 =====
+echo ""
+echo "=========================================="
+echo "  ✅ IPK 打包完成!"
+echo "=========================================="
+echo ""
+echo "📦 文件: $OUT_IPK"
+echo ""
+echo "现在安装? [y/N]"
+read -t 10 answer 2>/dev/null || answer="n"
+
+if [ "$answer" = "y" ] || [ "$answer" = "Y" ]; then
+    echo ""
+    echo "🚀 安装中..."
+    opkg install "$OUT_IPK"
+else
+    echo ""
+    echo "稍后手动安装:"
+    echo "  opkg install $OUT_IPK"
+fi
+
+# 清理
+rm -rf "$WORK"
+echo ""
+echo "搞定!"
