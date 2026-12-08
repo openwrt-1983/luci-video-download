@@ -138,9 +138,10 @@
 @keyframes vd-pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
 
 /* ========== 模态框 ========== */
-.vd-wrap .vd-modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 1000; padding: 20px; align-items: center; justify-content: center; }
+/* 遮罩从 LuCI 顶部菜单栏下方开始（--vd-topbar-h 由 JS 自动探测），不遮挡 OP 顶部菜单 */
+.vd-wrap .vd-modal-bg { display: none; position: fixed; top: var(--vd-topbar-h, 0px); right: 0; bottom: 0; left: 0; background: rgba(0,0,0,0.5); z-index: 1000; padding: 20px; align-items: center; justify-content: center; }
 .vd-wrap .vd-modal-bg.show { display: flex; }
-.vd-wrap .vd-modal { background: #fff; border-radius: 14px; max-width: 860px; width: 100%; max-height: 88vh; display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0,0,0,0.3); }
+.vd-wrap .vd-modal { background: #fff; border-radius: 14px; max-width: 860px; width: 100%; max-height: calc(100vh - var(--vd-topbar-h, 0px) - 40px); display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0,0,0,0.3); }
 .vd-wrap .vd-modal-head { padding: 16px 22px; border-bottom: 1px solid #f3f4f6; display: flex; justify-content: space-between; align-items: center; }
 .vd-wrap .vd-modal-head h3 { font-size: 16px; margin: 0; color: #111827; font-weight: 600; }
 .vd-wrap .vd-modal-body { padding: 20px 22px; overflow-y: auto; flex: 1; }
@@ -422,8 +423,6 @@
       </div>
     </div>
   </div>
-</div>
-
 <!-- 详情模态框 -->
 <div id="vd-modal" class="vd-modal-bg">
   <div class="vd-modal">
@@ -481,8 +480,31 @@
     </div>
   </div>
 </div>
+</div>
 
 <script>
+// ===== 探测 LuCI 顶部菜单栏高度, 让弹窗遮罩不遮挡 OP 顶部菜单 =====
+(function vdDetectTopbar(){
+  function apply(){
+    var h = 0;
+    // OpenWrt LuCI 常见顶栏选择器 (覆盖 bootstrap / material / iStoreOS 等主题)
+    var sels = ['#header', '.header', '#topbar', '.navbar', '.navbar-static-top',
+                '#mainmenu > .navbar', '.main-header', 'header.navbar', '[id="header"]'];
+    for (var i = 0; i < sels.length; i++) {
+      var el = document.querySelector(sels[i]);
+      if (el) {
+        var r = el.getBoundingClientRect();
+        // 只取贴在页面顶部、且宽度接近全屏的元素, 避免误判内容区元素
+        if (r.top <= 2 && r.width >= window.innerWidth * 0.6 && r.height > h) h = r.height;
+      }
+    }
+    document.documentElement.style.setProperty('--vd-topbar-h', Math.round(h) + 'px');
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply);
+  else apply();
+  window.addEventListener('resize', apply);
+})();
+
 const API = '<%=luci.dispatcher.build_url("admin", "services", "videodownload", "api")%>';
 let vdEpisodes = [];
 let vdSources = [];
