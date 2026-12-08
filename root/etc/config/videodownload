@@ -1,0 +1,9 @@
+
+config videodownload 'main'
+	option download_path '/mnt/sdb1/downloads'
+	option thread_num '4'
+	option api_port '8899'
+	option api_host '127.0.0.1'
+	option auto_start '1'
+	option ffmpeg_threads '2'
+	option aria2_port '6800'

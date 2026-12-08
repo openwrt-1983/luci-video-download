@@ -1,0 +1,1223 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+OpenWrt Video Downloader v3.0
+=============================
+🔧 多源管理系统 (最多99个源)
+🔍 多源并发搜索
+🎯 自动探测 m3u8/HLS 下载链接
+🎞️ FFmpeg 全自动: 下载+解密key+合并ts+封装MP4
+🚀 aria2c: 直链多线程
+"""
+
+import os
+import sys
+import json
+import time
+import uuid
+import re
+import subprocess
+import threading
+import urllib.request
+import urllib.parse
+import urllib.error
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs, urljoin
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+# ============= 路径 =============
+STATE_DIR = "/tmp/videodownload"
+TASK_FILE = os.path.join(STATE_DIR, "tasks.json")
+LOG_DIR = os.path.join(STATE_DIR, "logs")
+SOURCES_FILE = "/etc/config/videodownload_sources.json"
+DEFAULT_DOWNLOAD_PATH = "/mnt/sdb1/downloads"
+
+# ============= 全局 =============
+config = {}
+aria2c_running = False
+aria2c_process = None
+
+# ============= 目录 & 存储 =============
+def ensure_state_dir():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    os.makedirs(LOG_DIR, exist_ok=True)
+
+def load_tasks():
+    ensure_state_dir()
+    if os.path.exists(TASK_FILE):
+        try:
+            with open(TASK_FILE, 'r') as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return []
+
+def save_tasks(tasks):
+    ensure_state_dir()
+    with open(TASK_FILE, 'w') as f:
+        json.dump(tasks, f, ensure_ascii=False, indent=2)
+
+def update_task(task_id, **kwargs):
+    tasks = load_tasks()
+    for t in tasks:
+        if t['id'] == task_id:
+            t.update(kwargs)
+            save_tasks(tasks)
+            return t
+    return None
+
+# ============= 源管理 (核心) =============
+"""
+源格式 (统一的 VOD JSON API):
+{
+    "id": "自动生成",
+    "name": "源名称",
+    "enabled": true/false,
+    "search_url": "https://api.xxx.com/api/vod/?ac=list&wd={keyword}",
+    "detail_url": "https://api.xxx.com/api/vod/?ac=detail&ids={id}",
+    "timeout": 8
+}
+{keyword} → 搜索词, {id} → vod_id
+
+搜索响应格式 (通用):
+{"list": [{"vod_id": "123", "vod_name": "xxx", "type_name": "电影", ...}]}
+
+详情响应格式 (通用):
+{"list": [{"vod_id": "123", "vod_name": "xxx", 
+    "vod_play_from": "$$$分隔的播放源名",
+    "vod_play_url": "###分隔的播放列表, 每集用 # 分隔, 名$URL"
+}]}
+"""
+
+# 内置默认源
+DEFAULT_SOURCES = [
+    {
+        "id": "src_sojson",
+        "name": "SoJson 综合源",
+        "enabled": True,
+        "search_url": "https://api.vod.sojson.com/api/vod/?ac=list&wd={keyword}",
+        "detail_url": "https://api.vod.sojson.com/api/vod/?ac=detail&ids={id}",
+        "timeout": 8,
+    },
+    {
+        "id": "src_aikan",
+        "name": "AiKanVOD",
+        "enabled": True,
+        "search_url": "https://api.aikanvod.com/api.php/provide/vod/?ac=list&wd={keyword}",
+        "detail_url": "https://api.aikanvod.com/api.php/provide/vod/?ac=detail&ids={id}",
+        "timeout": 8,
+    },
+    {
+        "id": "src_yso",
+        "name": "YSou影视源",
+        "enabled": False,
+        "search_url": "https://api.ysou.co/api.php/provide/vod/?ac=list&wd={keyword}",
+        "detail_url": "https://api.ysou.co/api.php/provide/vod/?ac=detail&ids={id}",
+        "timeout": 8,
+    },
+]
+
+def load_sources():
+    """加载源列表"""
+    if not os.path.exists(SOURCES_FILE):
+        save_sources(DEFAULT_SOURCES)
+        return DEFAULT_SOURCES
+    try:
+        with open(SOURCES_FILE, 'r') as f:
+            sources = json.load(f)
+            if not sources:
+                return DEFAULT_SOURCES
+            return sources
+    except Exception:
+        return DEFAULT_SOURCES
+
+def save_sources(sources):
+    try:
+        # 确保目录
+        os.makedirs(os.path.dirname(SOURCES_FILE), exist_ok=True)
+        with open(SOURCES_FILE, 'w') as f:
+            json.dump(sources, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception as e:
+        print(f"Save sources error: {e}")
+        return False
+
+def get_enabled_sources():
+    return [s for s in load_sources() if s.get('enabled', True)]
+
+def add_source(name, search_url, detail_url=None):
+    """添加新源"""
+    sources = load_sources()
+    if len(sources) >= 99:
+        return None, "最多支持99个源"
+    
+    src_id = f"src_{str(uuid.uuid4())[:8]}"
+    new_src = {
+        "id": src_id,
+        "name": name,
+        "enabled": True,
+        "search_url": search_url,
+        "detail_url": detail_url or search_url.replace("ac=list", "ac=detail"),
+        "timeout": 10,
+    }
+    sources.append(new_src)
+    save_sources(sources)
+    return new_src, None
+
+def update_source(src_id, **kwargs):
+    sources = load_sources()
+    for s in sources:
+        if s['id'] == src_id:
+            s.update(kwargs)
+            save_sources(sources)
+            return s
+    return None
+
+def delete_source(src_id):
+    sources = load_sources()
+    sources = [s for s in sources if s['id'] != src_id]
+    save_sources(sources)
+    return True
+
+def test_source(src):
+    """测试源是否可用"""
+    url = src['search_url'].replace('{keyword}', urllib.parse.quote('测试'))
+    data = http_get(url, timeout=src.get('timeout', 10))
+    if data:
+        try:
+            j = json.loads(data)
+            if 'list' in j or 'vod' in j:
+                return True, "可用"
+        except Exception:
+            pass
+    return False, "无响应或格式错误"
+
+# ============= 订阅导入 (TVBox格式) =============
+def import_subscription(sub_url):
+    """
+    从 TVBox 订阅链接导入源
+    订阅格式: JSON 包含 sites 数组
+    只提取 type=1 (标准VOD JSON API) 的源
+    """
+    # 下载订阅
+    print(f"📥 导入订阅: {sub_url}")
+    data = http_get(sub_url, timeout=15)
+    if not data:
+        return {"success": False, "error": "无法下载订阅链接", "imported": 0}
+    
+    # 清理注释 (TVBox JSON 里可能有 // 注释)
+    data_clean = re.sub(r'//[^\n]*\n', '\n', data)
+    data_clean = re.sub(r'/\*.*?\*/', '', data_clean, flags=re.DOTALL)
+    
+    try:
+        sub = json.loads(data_clean)
+    except json.JSONDecodeError as e:
+        return {"success": False, "error": f"JSON解析失败: {str(e)[:100]}", "imported": 0}
+    
+    # 处理多种格式
+    sites = []
+    
+    if isinstance(sub, list):
+        # 直接就是 sites 数组
+        sites = sub
+    elif isinstance(sub, dict):
+        # TVBox 完整配置
+        sites = sub.get('sites', [])
+        if not sites and 'data' in sub:
+            sites = sub['data'].get('sites', [])
+    
+    if not sites:
+        return {"success": False, "error": "未找到 sites 数组", "imported": 0, "raw": str(sub)[:200]}
+    
+    imported = []
+    skipped = []
+    
+    for site in sites:
+        if not isinstance(site, dict):
+            continue
+        
+        name = site.get('name', '').strip()
+        api = site.get('api', '').strip()
+        stype = site.get('type', 0)
+        searchable = site.get('searchable', 1)
+        key = site.get('key', '')
+        ext = site.get('ext', '')
+        
+        if not name or not api:
+            skipped.append(f"❌ {name or '无名'}: 缺name/api")
+            continue
+        
+        # 只处理 type=1 (标准 JSON API) 且 searchable=1
+        # type=3 是 TVBox 爬虫，我们跑不了
+        if stype not in (1, "1", None):
+            skipped.append(f"⏭️  {name}: type={stype} (爬虫/非标准API，跳过)")
+            continue
+        
+        if str(searchable) not in ('1', 'true', 'True', ''):
+            skipped.append(f"⏭️  {name}: 不可搜索")
+            continue
+        
+        # 构建搜索/详情 URL
+        search_url = api
+        detail_url = api
+        
+        # 推断 ac=list 格式
+        if 'ac=' in api:
+            # 已有 ac 参数
+            search_url = api.replace('ac=detail', 'ac=list') if 'ac=detail' in api else api
+            detail_url = api.replace('ac=list', 'ac=detail') if 'ac=list' in api else api
+        elif 'wd=' in api or 'keyword' in api.lower():
+            # 已经带搜索参数
+            search_url = api.replace('{keyword}', urllib.parse.quote('{keyword}'))
+            detail_url = api.replace('{keyword}', '').replace('wd=', 'ids=').replace('keyword=', 'ids=')
+        else:
+            # 通用拼接
+            sep = '&' if '?' in api else '?'
+            search_url = f"{api}{sep}ac=list&wd={{keyword}}"
+            detail_url = f"{api}{sep}ac=detail&ids={{id}}"
+        
+        # 处理 ext 扩展
+        if ext:
+            detail_url += f"&ext={ext}" if '?' in detail_url else f"?ext={ext}"
+        
+        # 避免重复（按 api + name 去重）
+        sources = load_sources()
+        existing = [s for s in sources if s['search_url'] == search_url or s['name'] == name]
+        if existing:
+            skipped.append(f"🔁 {name}: 已存在，跳过")
+            continue
+        
+        # 添加源
+        if len(sources) >= 99:
+            skipped.append(f"🛑 {name}: 已达99个上限")
+            break
+        
+        src_id = f"src_{str(uuid.uuid4())[:8]}"
+        new_src = {
+            "id": src_id,
+            "name": name,
+            "enabled": True,
+            "search_url": search_url,
+            "detail_url": detail_url,
+            "timeout": 10,
+            "from_subscription": sub_url[:60],
+        }
+        sources.append(new_src)
+        imported.append(new_src)
+    
+    save_sources(sources)
+    
+    return {
+        "success": True,
+        "imported": len(imported),
+        "skipped": skipped,
+        "sources": imported,
+        "total_found": len(sites),
+    }
+
+def add_sources_bulk(sources_list):
+    """批量添加源"""
+    sources = load_sources()
+    added = []
+    skipped = []
+    
+    for s in sources_list:
+        if len(sources) + len(added) >= 99:
+            skipped.append(f"已达99个上限")
+            break
+        
+        name = s.get('name', '').strip()
+        su = s.get('search_url', '').strip()
+        if not name or not su:
+            skipped.append(f"缺name或url")
+            continue
+        
+        # 去重
+        if any(x['search_url'] == su or x['name'] == name for x in sources + added):
+            skipped.append(f"{name}: 已存在")
+            continue
+        
+        src_id = f"src_{str(uuid.uuid4())[:8]}"
+        added.append({
+            "id": src_id,
+            "name": name,
+            "enabled": True,
+            "search_url": su,
+            "detail_url": s.get('detail_url') or su.replace('ac=list', 'ac=detail'),
+            "timeout": 10,
+        })
+    
+    sources.extend(added)
+    save_sources(sources)
+    return added, skipped
+
+# ============= 配置管理 =============
+def read_config():
+    global config
+    try:
+        result = subprocess.run(
+            ["uci", "show", "videodownload"],
+            capture_output=True, text=True, timeout=5
+        )
+        if result.returncode == 0:
+            for line in result.stdout.strip().split('\n'):
+                if '=' in line:
+                    key, val = line.split('=', 1)
+                    parts = key.split('.')
+                    if len(parts) >= 2:
+                        config[parts[-1]] = val
+    except Exception:
+        pass
+    
+    config.setdefault('download_path', DEFAULT_DOWNLOAD_PATH)
+    config.setdefault('thread_num', '4')
+    config.setdefault('api_port', '8899')
+    config.setdefault('api_host', '127.0.0.1')
+    config.setdefault('auto_start', '1')
+    config.setdefault('ffmpeg_threads', '2')
+    config.setdefault('max_concurrent_downloads', '2')
+    return config
+
+def save_config():
+    try:
+        subprocess.run(["uci", "set", "videodownload.main=videodownload"],
+                      capture_output=True, timeout=5)
+        for key, val in config.items():
+            subprocess.run(
+                ["uci", "set", f"videodownload.main.{key}={val}"],
+                capture_output=True, timeout=5
+            )
+        subprocess.run(["uci", "commit", "videodownload"], timeout=5)
+    except Exception as e:
+        print(f"Save config error: {e}")
+
+def ensure_dir(path):
+    if path and not os.path.exists(path):
+        os.makedirs(path, exist_ok=True)
+    return path
+
+# ============= HTTP 工具 =============
+def http_get(url, timeout=12, headers=None):
+    if headers is None:
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'application/json, text/plain, */*',
+            'Referer': urlparse(url).scheme + '://' + urlparse(url).netloc + '/',
+        }
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read().decode('utf-8', errors='ignore')
+    except Exception as e:
+        print(f"  HTTP GET error {url[:60]}...: {e}")
+        return None
+
+def http_post(url, data):
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(data).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method='POST'
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.read().decode('utf-8', errors='ignore')
+    except Exception as e:
+        print(f"HTTP POST error: {e}")
+        return None
+
+def format_size(bytes_val):
+    try:
+        bytes_val = int(bytes_val)
+    except (ValueError, TypeError):
+        return "0 B"
+    for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
+        if bytes_val < 1024:
+            return f"{bytes_val:.1f} {unit}"
+        bytes_val /= 1024
+    return f"{bytes_val:.1f} PB"
+
+def safe_filename(name):
+    return re.sub(r'[\\/:*?"<>|]', '_', str(name))[:120]
+
+def is_m3u8_url(url):
+    if not url:
+        return False
+    ul = url.lower()
+    return '.m3u8' in ul or 'hls' in ul
+
+# ============= 多源并发搜索 =============
+def search_from_source(src, keyword):
+    """从单个源搜索"""
+    url = src['search_url'].replace('{keyword}', urllib.parse.quote(keyword))
+    timeout = src.get('timeout', 10)
+    
+    data = http_get(url, timeout=timeout)
+    if not data:
+        return []
+    
+    try:
+        j = json.loads(data)
+        # 兼容多种格式
+        vod_list = j.get('list') or j.get('vod') or j.get('data', {}).get('list') or []
+    except Exception:
+        return []
+    
+    results = []
+    for item in vod_list:
+        results.append({
+            'vod_id': str(item.get('vod_id', item.get('id', ''))),
+            'name': item.get('vod_name', item.get('name', '')),
+            'type': item.get('type_name', item.get('type', '')),
+            'remarks': item.get('vod_remarks', ''),
+            'year': str(item.get('vod_year', '')),
+            'area': item.get('vod_area', ''),
+            'director': item.get('vod_director', ''),
+            'actor': item.get('vod_actor', ''),
+            'pic': item.get('vod_pic', ''),
+            'source_id': src['id'],
+            'source_name': src['name'],
+            'score': item.get('vod_score', ''),
+        })
+    return results
+
+def search_video(keyword, source_ids=None):
+    """
+    多源并发搜索
+    source_ids: 指定从哪些源搜索，None=所有启用的源
+    """
+    sources = get_enabled_sources()
+    if source_ids:
+        sources = [s for s in sources if s['id'] in source_ids]
+    
+    if not sources:
+        return []
+    
+    print(f"\n🔍 搜索: {keyword} (从 {len(sources)} 个源)")
+    
+    all_results = []
+    seen = set()
+    
+    # 并发搜索
+    with ThreadPoolExecutor(max_workers=min(len(sources), 5)) as pool:
+        futures = {pool.submit(search_from_source, src, keyword): src for src in sources}
+        
+        for future in as_completed(futures):
+            src = futures[future]
+            try:
+                results = future.result()
+                print(f"  ✅ {src['name']}: {len(results)} 条")
+                for r in results:
+                    # 去重: 同名 + 同类型 算重复
+                    key = (r['name'], r['type'])
+                    if key not in seen:
+                        seen.add(key)
+                        all_results.append(r)
+            except Exception as e:
+                print(f"  ❌ {src['name']}: {e}")
+    
+    print(f"📊 合计: {len(all_results)} 条 (去重后)")
+    return all_results
+
+# ============= 获取详情 & 解析播放列表 =============
+def get_detail(src, vod_id):
+    """从指定源获取详情"""
+    url = src['detail_url'].replace('{id}', str(vod_id))
+    data = http_get(url, timeout=src.get('timeout', 10))
+    if not data:
+        return None
+    try:
+        j = json.loads(data)
+        vod_list = j.get('list') or []
+        if vod_list:
+            return vod_list[0]
+    except Exception:
+        pass
+    return None
+
+def parse_episodes(detail, base_source):
+    """解析详情中的剧集/播放列表"""
+    episodes = []
+    play_from = detail.get('vod_play_from', '')
+    play_urls = detail.get('vod_play_url', '')
+    
+    if not play_urls:
+        return episodes
+    
+    sources = play_urls.split('###')
+    source_names = play_from.split('$$$') if play_from else ['默认']
+    
+    for i, src_url in enumerate(sources):
+        src_name = source_names[i] if i < len(source_names) else f"源{i+1}"
+        
+        for item in src_url.split('#'):
+            if '$' in item:
+                ep_name, ep_url = item.split('$', 1)
+                ep_url = ep_url.strip()
+                if ep_url:
+                    episodes.append({
+                        'source': src_name,
+                        'name': ep_name.strip(),
+                        'url': ep_url,
+                        'is_m3u8': is_m3u8_url(ep_url),
+                        'base_source': base_source,
+                    })
+    
+    return episodes
+
+# ============= FFmpeg 全自动合成下载 (核心) =============
+def check_ffmpeg():
+    try:
+        return subprocess.run(["ffmpeg", "-version"], capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+def download_with_ffmpeg(m3u8_url, output_path, task_id):
+    """FFmpeg 全自动: 下载+解密+合成MP4 (ffmpeg已装时走这个)"""
+    headers = (
+        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36\r\n"
+    )
+    
+    cmd = [
+        "ffmpeg", "-y",
+        "-allowed_extensions", "ALL",
+        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+        "-threads", config.get('ffmpeg_threads', '2'),
+        "-user_agent", "Mozilla/5.0",
+        "-headers", headers,
+        "-i", m3u8_url,
+        "-c", "copy",
+        "-bsf:a", "aac_adtstoasc",
+        "-movflags", "+faststart",
+        "-progress", "pipe:1", "-nostats",
+        output_path
+    ]
+    
+    log_file = open(os.path.join(LOG_DIR, f"{task_id}.log"), 'w')
+    
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log_file,
+                                bufsize=1, universal_newlines=True)
+        
+        for line in proc.stdout:
+            line = line.strip()
+            if line.startswith('progress=end'):
+                update_task(task_id, status='merging', last_update=time.strftime('%H:%M:%S'))
+        
+        proc.wait()
+        log_file.close()
+        
+        if proc.returncode == 0 and os.path.exists(output_path):
+            size = os.path.getsize(output_path)
+            if size > 1024 * 1024:
+                update_task(task_id, status='completed', progress=100,
+                           file_size=size, last_update=time.strftime('%H:%M:%S'))
+                print(f"[FFmpeg ✅] {output_path} ({format_size(size)})")
+            else:
+                os.remove(output_path)
+                update_task(task_id, status='failed', error='输出文件过小')
+        else:
+            log_content = ""
+            try:
+                with open(os.path.join(LOG_DIR, f"{task_id}.log")) as f:
+                    log_content = f.read()[-800:]
+            except Exception:
+                pass
+            update_task(task_id, status='failed',
+                       error=f"FFmpeg exit={proc.returncode}\n{log_content}")
+    except Exception as e:
+        log_file.close()
+        update_task(task_id, status='failed', error=str(e))
+
+# ============ Python 纯代码 HLS 下载 (无需 ffmpeg) ============
+def parse_m3u8_playlist(m3u8_url, content):
+    """解析 m3u8 播放列表，返回 ts 分片列表和加密信息"""
+    base_url = m3u8_url.rsplit('/', 1)[0] + '/'
+    segments = []
+    has_encryption = False
+    key_url = None
+    
+    for line in content.split('\n'):
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith('#EXT-X-KEY'):
+            has_encryption = True
+            # 提取 URI
+            m = re.search(r'URI="([^"]+)"', line)
+            if m:
+                key_uri = m.group(1)
+                key_url = urljoin(base_url, key_uri) if not key_uri.startswith('http') else key_uri
+        elif line.startswith('#'):
+            continue
+        else:
+            # 分片 URL
+            if line.startswith('http'):
+                segments.append(line)
+            else:
+                segments.append(urljoin(base_url, line))
+    
+    return segments, has_encryption, key_url
+
+def download_hls_python(m3u8_url, output_path, task_id):
+    """
+    Python 纯代码下载 HLS (无需 ffmpeg):
+    1. 下载 m3u8 播放列表
+    2. 下载所有 ts 分片
+    3. 合并 ts 为一个文件 (就是 .ts 格式)
+    ⚠️ 如果有加密(key)，会跳过并提示安装 ffmpeg
+    """
+    log_path = os.path.join(LOG_DIR, f"{task_id}.log")
+    
+    print(f"[Python 🐍] 下载 HLS: {m3u8_url[:80]}")
+    update_task(task_id, status='downloading', last_update=time.strftime('%H:%M:%S'))
+    
+    # 1. 下载 m3u8
+    m3u8_content = http_get(m3u8_url, timeout=30)
+    if not m3u8_content:
+        update_task(task_id, status='failed', error='无法下载 m3u8 文件')
+        return
+    
+    # 2. 解析
+    segments, has_encryption, key_url = parse_m3u8_playlist(m3u8_url, m3u8_content)
+    
+    if has_encryption:
+        msg = "此视频有 HLS 加密 (AES-128)，Python 无法解密。请安装 ffmpeg：opkg install ffmpeg"
+        print(f"[Python ❌] {msg}")
+        update_task(task_id, status='failed', error=msg)
+        return
+    
+    if not segments:
+        update_task(task_id, status='failed', error='m3u8 里没有分片')
+        return
+    
+    print(f"[Python 📋] 共 {len(segments)} 个分片")
+    
+    # 3. 下载所有分片 + 合并
+    safe_path = output_path
+    if safe_path.endswith('.mp4'):
+        safe_path = safe_path[:-4] + '.ts'
+    
+    total = len(segments)
+    downloaded = 0
+    
+    try:
+        with open(safe_path, 'wb') as out:
+            for i, seg_url in enumerate(segments):
+                try:
+                    data = http_get(seg_url, timeout=30)
+                    if data:
+                        out.write(data.encode('latin-1'))
+                        downloaded += 1
+                except Exception as e:
+                    print(f"[Python ⚠️] 分片 {i} 下载失败: {e}")
+                    continue
+                
+                # 更新进度
+                progress = round((downloaded / total) * 100, 1)
+                size = os.path.getsize(safe_path) if os.path.exists(safe_path) else 0
+                update_task(task_id, progress=progress, file_size=size,
+                           last_update=time.strftime('%H:%M:%S'))
+        
+        if downloaded > 0:
+            size = os.path.getsize(safe_path)
+            update_task(task_id, status='completed', progress=100,
+                       file_size=size, output_path=safe_path,
+                       last_update=time.strftime('%H:%M:%S'))
+            print(f"[Python ✅] 合成完成: {safe_path} ({format_size(size)}, {downloaded}/{total} 分片)")
+            if safe_path != output_path:
+                # 如果扩展名改了，更新 output_path
+                update_task(task_id, output_path=safe_path)
+        else:
+            update_task(task_id, status='failed', error='所有分片下载失败')
+            
+    except Exception as e:
+        update_task(task_id, status='failed', error=str(e))
+        print(f"[Python ❌] 异常: {e}")
+
+def download_file_python(url, output_path, task_id):
+    """Python 下载直链文件 (mp4/mkv 等)"""
+    print(f"[Python 🐍] 下载直链: {url[:80]}")
+    
+    try:
+        req = urllib.request.Request(url, headers={
+            'User-Agent': 'Mozilla/5.0',
+            'Accept': '*/*',
+        })
+        
+        downloaded = 0
+        update_task(task_id, status='downloading', progress=0)
+        
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            total = int(resp.headers.get('Content-Length', 0))
+            ensure_dir(os.path.dirname(output_path))
+            
+            with open(output_path, 'wb') as f:
+                while True:
+                    chunk = resp.read(65536)  # 64KB
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    progress = round(downloaded / total * 100, 1) if total > 0 else 0
+                    update_task(task_id, progress=progress, file_size=downloaded)
+        
+        size = os.path.getsize(output_path)
+        if size > 0:
+            update_task(task_id, status='completed', progress=100, file_size=size)
+            print(f"[Python ✅] 下载完成: {output_path} ({format_size(size)})")
+        else:
+            os.remove(output_path)
+            update_task(task_id, status='failed', error='文件为空')
+            
+    except Exception as e:
+        update_task(task_id, status='failed', error=str(e))
+        print(f"[Python ❌] 下载失败: {e}")
+
+# ============= 下载任务管理 =============
+def start_download(url, name, download_dir=None, engine='auto'):
+    """
+    启动下载任务
+    引擎选择:
+      - auto: m3u8走ffmpeg(有)/Python(无)；直链走Python
+      - ffmpeg: 强制ffmpeg
+      - python: 强制Python
+    """
+    if not url:
+        return None, "URL必填"
+    
+    if not download_dir:
+        download_dir = config.get('download_path', DEFAULT_DOWNLOAD_PATH)
+    ensure_dir(download_dir)
+    
+    task_id = str(uuid.uuid4())[:8]
+    safe_nm = safe_filename(name or url.split('/')[-1][:40])
+    
+    is_m3u8 = is_m3u8_url(url)
+    
+    # 决定用什么引擎
+    if is_m3u8:
+        if not check_ffmpeg():
+            return None, "❌ FFmpeg 未安装！必须安装才能处理 m3u8/HLS\n请执行: opkg update && opkg install ffmpeg"
+        engine_used = 'ffmpeg'
+    else:
+        engine_used = 'python'  # 直链统一 Python 下载（不需要 ffmpeg）
+    
+    # 输出文件名
+    if is_m3u8:
+        output_ext = ".mp4"
+    else:
+        parsed = urlparse(url)
+        ext = os.path.splitext(parsed.path)[1]
+        output_ext = ext if ext and len(ext) < 5 else ".mp4"
+    output_name = safe_nm + output_ext
+    
+    output_path = os.path.join(download_dir, output_name)
+    
+    # 避免重名
+    counter = 1
+    while os.path.exists(output_path):
+        base = safe_nm + "_" + str(counter)
+        output_path = os.path.join(download_dir, base + output_ext)
+        counter += 1
+    
+    task = {
+        'id': task_id, 'name': safe_nm, 'url': url,
+        'engine': engine_used, 'output_path': output_path,
+        'is_m3u8': is_m3u8,
+        'status': 'pending', 'progress': 0, 'speed': '0 B/s',
+        'file_size': 0, 'download_seconds': 0,
+        'added_time': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'last_update': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'error': '',
+    }
+    
+    tasks = load_tasks()
+    tasks.insert(0, task)
+    save_tasks(tasks)
+    update_task(task_id, status='downloading')
+    
+    # 启动下载线程
+    def run():
+        if engine_used == 'ffmpeg':
+            download_with_ffmpeg(url, output_path, task_id)
+        else:
+            download_file_python(url, output_path, task_id)
+    
+    threading.Thread(target=run, daemon=True).start()
+    
+    return task, None
+
+def start_aria2c_if_needed():
+    global aria2c_running, aria2c_process
+    if aria2c_running:
+        return True
+    try:
+        if subprocess.run(["which", "aria2c"], capture_output=True).returncode != 0:
+            return False
+    except Exception:
+        return False
+    
+    port = config.get('aria2_port', '6800')
+    dl_path = config.get('download_path', DEFAULT_DOWNLOAD_PATH)
+    ensure_dir(dl_path)
+    
+    try:
+        aria2c_process = subprocess.Popen(
+            ["aria2c", "--enable-rpc", f"--rpc-listen-port={port}",
+             "--rpc-listen-all", f"--dir={dl_path}",
+             "--max-connection-per-server=" + config.get('thread_num', '4'),
+             "--file-allocation=none", "--daemon=false"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        time.sleep(2)
+        aria2c_running = True
+        return True
+    except Exception as e:
+        print(f"aria2c start failed: {e}")
+        return False
+
+def aria2_rpc(method, params=None):
+    port = config.get('aria2_port', '6800')
+    url = f"http://localhost:{port}/jsonrpc"
+    payload = {
+        "jsonrpc": "2.0", "id": str(uuid.uuid4()),
+        "method": method, "params": params or []
+    }
+    return http_post(url, payload)
+
+def monitor_aria2(task_id, gid, output_path):
+    time.sleep(2)
+    while True:
+        result = aria2_rpc("aria2.tellStatus", [gid])
+        if not result or 'result' not in result:
+            break
+        info = result['result']
+        status = info.get('status', 'unknown')
+        completed = int(info.get('completedLength', 0))
+        total = int(info.get('totalLength', 0))
+        speed = int(info.get('downloadSpeed', 0))
+        
+        progress = round(completed / total * 100, 1) if total > 0 else 0
+        update_task(task_id,
+                   status='downloading', progress=progress,
+                   speed=format_size(speed) + '/s',
+                   file_size=completed,
+                   last_update=time.strftime('%H:%M:%S'))
+        
+        if status == 'complete':
+            real = os.path.getsize(output_path) if os.path.exists(output_path) else completed
+            update_task(task_id, status='completed', progress=100, file_size=real)
+            break
+        elif status == 'error':
+            update_task(task_id, status='failed', error=info.get('errorMessage', ''))
+            break
+        elif status == 'paused':
+            update_task(task_id, status='paused')
+        
+        time.sleep(3)
+
+def cancel_task(task_id):
+    task = get_task_by_id(task_id)
+    if not task:
+        return False
+    if task.get('aria2_gid'):
+        aria2_rpc("aria2.remove", [task['aria2_gid']])
+    # FFmpeg 进程较难直接 kill，标记取消即可
+    update_task(task_id, status='cancelled')
+    return True
+
+def pause_task(task_id):
+    task = get_task_by_id(task_id)
+    if task and task.get('aria2_gid'):
+        aria2_rpc("aria2.pause", [task['aria2_gid']])
+        update_task(task_id, status='paused')
+        return True
+    return False
+
+def resume_task(task_id):
+    task = get_task_by_id(task_id)
+    if task and task.get('aria2_gid'):
+        aria2_rpc("aria2.unpause", [task['aria2_gid']])
+        update_task(task_id, status='downloading')
+        return True
+    return False
+
+def get_task_by_id(task_id):
+    for t in load_tasks():
+        if t['id'] == task_id:
+            return t
+    return None
+
+# ============= HTTP API =============
+class Handler(BaseHTTPRequestHandler):
+    
+    def send_json(self, data):
+        body = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        try:
+            params = parse_qs(parsed.query)
+            resp = self.handle_get(parsed.path, params)
+        except Exception as e:
+            resp = {"error": str(e)}
+        self.send_json(resp)
+    
+    def do_POST(self):
+        cl = int(self.headers.get('Content-Length', 0))
+        body = self.rfile.read(cl).decode('utf-8')
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            data = {}
+        try:
+            resp = self.handle_post(self.path.split('?')[0], data)
+        except Exception as e:
+            resp = {"error": str(e)}
+        self.send_json(resp)
+    
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.end_headers()
+    
+    # ---------- GET ----------
+    def handle_get(self, path, params):
+        # === 源管理 ===
+        if path == '/api/sources':
+            return {"sources": load_sources(), "max": 99}
+        
+        elif path == '/api/sources/test':
+            src_id = params.get('id', [''])[0]
+            src = next((s for s in load_sources() if s['id'] == src_id), None)
+            if src:
+                ok, msg = test_source(src)
+                return {"success": ok, "message": msg}
+            return {"success": False, "message": "源不存在"}
+        
+        # === 搜索 ===
+        elif path == '/api/search':
+            kw = params.get('keyword', [''])[0]
+            src_ids = params.get('sources', [''])[0]
+            if not kw:
+                return {"error": "keyword required", "results": []}
+            sid_list = [s for s in src_ids.split(',') if s] if src_ids else None
+            results = search_video(kw, sid_list)
+            return {"keyword": kw, "results": results, "count": len(results)}
+        
+        # === 详情 ===
+        elif path == '/api/detail':
+            vid = params.get('id', [''])[0]
+            sid = params.get('source', [''])[0]
+            if not vid:
+                return {"error": "id required"}
+            src = next((s for s in load_sources() if s['id'] == sid), None)
+            if not src:
+                return {"error": "source not found"}
+            detail = get_detail(src, vid)
+            if detail:
+                episodes = parse_episodes(detail, src['name'])
+                return {"detail": detail, "episodes": episodes, "source_name": src['name']}
+            return {"error": "Not found"}
+        
+        # === 任务 ===
+        elif path == '/api/tasks':
+            tasks = load_tasks()
+            for task in tasks:
+                if task.get('aria2_gid') and task.get('status') == 'downloading':
+                    result = aria2_rpc("aria2.tellStatus", [task['aria2_gid']])
+                    if result and 'result' in result:
+                        info = result['result']
+                        completed = int(info.get('completedLength', 0))
+                        total = int(info.get('totalLength', 0))
+                        speed = int(info.get('downloadSpeed', 0))
+                        task['progress'] = round(completed/total*100, 1) if total > 0 else 0
+                        task['speed'] = format_size(speed) + '/s'
+                        task['file_size'] = completed
+                        if info.get('status') == 'complete':
+                            task['status'] = 'completed'; task['progress'] = 100
+            save_tasks(tasks)
+            running = [t for t in tasks if t['status'] in ('downloading','pending','paused','merging')]
+            done = [t for t in tasks if t['status'] == 'completed']
+            failed = [t for t in tasks if t['status'] in ('failed','cancelled')]
+            return {"tasks": tasks, "running": len(running), "completed": len(done), "failed": len(failed)}
+        
+        elif path == '/api/log':
+            tid = params.get('id', [''])[0]
+            lp = os.path.join(LOG_DIR, f"{tid}.log")
+            if os.path.exists(lp):
+                with open(lp, 'r') as f:
+                    return {"log": f.read()[-3000:]}
+            return {"log": ""}
+        
+        elif path == '/api/config':
+            read_config()
+            return {"config": config}
+        
+        elif path == '/api/system':
+            return {
+                "ffmpeg_installed": check_ffmpeg(),
+                "python_ok": True,
+                "download_path": config.get('download_path', DEFAULT_DOWNLOAD_PATH),
+                "sources_count": len(load_sources()),
+                "sources_enabled": len(get_enabled_sources()),
+                "tasks_total": len(load_tasks()),
+            }
+        
+        elif path == '/api/clear':
+            tasks = load_tasks()
+            kept = [t for t in tasks if t['status'] in ('downloading','pending','paused','merging')]
+            save_tasks(kept)
+            return {"cleared": len(tasks)-len(kept)}
+        
+        return {"error": "Not found: " + path}
+    
+    # ---------- POST ----------
+    def handle_post(self, path, data):
+        # === 源管理 ===
+        if path == '/api/sources/add':
+            name = data.get('name', '').strip()
+            search_url = data.get('search_url', '').strip()
+            detail_url = data.get('detail_url', '').strip()
+            if not name or not search_url:
+                return {"success": False, "error": "名称和搜索URL必填"}
+            src, err = add_source(name, search_url, detail_url)
+            if err:
+                return {"success": False, "error": err}
+            return {"success": True, "source": src}
+        
+        elif path == '/api/sources/update':
+            sid = data.get('id', '')
+            if not sid:
+                return {"success": False}
+            src = update_source(sid,
+                name=data.get('name'),
+                enabled=data.get('enabled'),
+                search_url=data.get('search_url'),
+                detail_url=data.get('detail_url'))
+            return {"success": src is not None, "source": src}
+        
+        elif path == '/api/sources/delete':
+            sid = data.get('id', '')
+            delete_source(sid)
+            return {"success": True}
+        
+        elif path == '/api/sources/import':
+            """从 TVBox 订阅链接批量导入源"""
+            sub_url = data.get('url', '').strip()
+            if not sub_url:
+                return {"success": False, "error": "订阅URL必填"}
+            
+            result = import_subscription(sub_url)
+            
+            # 也支持直接传 JSON (前端粘贴原始JSON)
+            if not result.get('success') and data.get('json_data'):
+                try:
+                    sub = json.loads(data['json_data'])
+                    # 临时处理，直接复用 import_subscription 逻辑
+                    # 简化：直接调用一个处理函数
+                    from io import StringIO
+                    import tempfile
+                    tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False)
+                    json.dump(sub, tmp)
+                    tmp.close()
+                    result = import_subscription('file://' + tmp.name)
+                    os.unlink(tmp.name)
+                except Exception as e:
+                    result = {"success": False, "error": str(e)}
+            
+            return result
+        
+        elif path == '/api/sources/bulk-add':
+            """批量手动添加"""
+            sources_list = data.get('sources', [])
+            added, skipped = add_sources_bulk(sources_list)
+            return {"success": True, "added": len(added), "skipped": skipped}
+        
+        # === 下载 ===
+        elif path == '/api/download':
+            url = data.get('url', '').strip()
+            name = data.get('name', '').strip()
+            engine = data.get('engine', 'auto')
+            if not url:
+                return {"success": False, "error": "URL必填"}
+            try:
+                url = urllib.parse.unquote(url)
+            except Exception:
+                pass
+            task, err = start_download(url, name or 'unknown', engine=engine)
+            if err:
+                return {"success": False, "error": err}
+            return {"success": True, "task": task}
+        
+        elif path == '/api/download-batch':
+            episodes = data.get('episodes', [])
+            if not episodes:
+                return {"success": False, "error": "episodes required"}
+            created = []
+            for ep in episodes:
+                task, _ = start_download(
+                    ep.get('url', ''),
+                    ep.get('name', 'unknown')
+                )
+                if task:
+                    created.append(task)
+            return {"success": True, "count": len(created), "tasks": created}
+        
+        # === 任务控制 ===
+        elif path == '/api/cancel':
+            return {"success": cancel_task(data.get('id', ''))}
+        elif path == '/api/pause':
+            return {"success": pause_task(data.get('id', ''))}
+        elif path == '/api/resume':
+            return {"success": resume_task(data.get('id', ''))}
+        
+        # === 配置 ===
+        elif path == '/api/config':
+            for k, v in data.items():
+                config[k] = str(v)
+            save_config()
+            return {"success": True, "config": config}
+        
+        return {"error": "Not found: " + path}
+    
+    def log_message(self, format, *args):
+        print(f"[{time.strftime('%H:%M:%S')}] {args[0][:100]}")
+
+def run_server(host='127.0.0.1', port=8899):
+    read_config()
+    ensure_state_dir()
+    
+    if config.get('auto_start', '1') == '1':
+        start_aria2c_if_needed()
+    
+    print(f"\n{'='*55}")
+    print(f"  🎬 OpenWrt Video Downloader v3.0")
+    print(f"  🔌 API:    http://{host}:{port}")
+    print(f"  📁 下载:   {config.get('download_path', DEFAULT_DOWNLOAD_PATH)}")
+    print(f"  🔧 源:     {len(load_sources())} 个 ({len(get_enabled_sources())} 启用)")
+    print(f"  🎞️ FFmpeg: {'✅ ' + subprocess.run(['ffmpeg','-version'],capture_output=True).stdout.decode().splitlines()[0] if check_ffmpeg() else '❌ 未安装'}")
+    print(f"  🚀 aria2c: {'✅ 运行中' if aria2c_running else ('❌ ' + ('未安装' if not subprocess.run(['which','aria2c'],capture_output=True).returncode else '未启动'))}")
+    print(f"{'='*55}\n")
+    
+    server = HTTPServer((host, port), Handler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n🛑 Shutting down...")
+        server.server_close()
+
+if __name__ == '__main__':
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8899
+    host = sys.argv[2] if len(sys.argv) > 2 else '127.0.0.1'
+    run_server(host, port)
