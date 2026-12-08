@@ -1,5 +1,15 @@
 __pycache__/
 *.pyc
 *.log
-*.ipk
+
+# 临时构建
 /tmp/
+ipkg-build-test/
+
+# 只保留 GitHub Release, 本地 ipk 忽略
+*.ipk
+
+# SDK 编译产物 (太大, 保留在 SDK 目录)
+bin/
+build_dir/
+tmp/
