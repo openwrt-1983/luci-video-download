@@ -16,6 +16,7 @@ import json
 import time
 import uuid
 import re
+import shutil
 import subprocess
 import threading
 import urllib.request
@@ -379,17 +380,28 @@ def read_config():
     return config
 
 def save_config():
+    """写回 UCI 配置, 返回 (success, error_msg)"""
     try:
-        subprocess.run(["uci", "set", "videodownload.main=videodownload"],
-                      capture_output=True, timeout=5)
+        # 确保 section 存在
+        r = subprocess.run(["uci", "show", "videodownload.main"],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            subprocess.run(["uci", "set", "videodownload.main=videodownload"],
+                           capture_output=True, timeout=5)
         for key, val in config.items():
-            subprocess.run(
+            r = subprocess.run(
                 ["uci", "set", f"videodownload.main.{key}={val}"],
-                capture_output=True, timeout=5
+                capture_output=True, text=True, timeout=5
             )
-        subprocess.run(["uci", "commit", "videodownload"], timeout=5)
+            if r.returncode != 0:
+                return False, f"uci set {key} 失败: {r.stderr.strip()}"
+        r = subprocess.run(["uci", "commit", "videodownload"],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return False, f"uci commit 失败: {r.stderr.strip()}"
+        return True, ""
     except Exception as e:
-        print(f"Save config error: {e}")
+        return False, str(e)
 
 def ensure_dir(path):
     if path and not os.path.exists(path):
@@ -566,9 +578,49 @@ def parse_episodes(detail, base_source):
     return episodes
 
 # ============= FFmpeg 全自动合成下载 (核心) =============
-def check_ffmpeg():
+def find_ffmpeg():
+    """
+    查找 ffmpeg 可执行文件, 返回绝对路径或 None。
+    procd 启动的服务 PATH 往往很精简, 而且用户可能用 `opkg install ffmpeg --dest /mnt/sda1`
+    把 ffmpeg 装到 U 盘, 此时光靠 `ffmpeg` 这个命令名找不到。
+    """
+    # 1) 先查 PATH
     try:
-        return subprocess.run(["ffmpeg", "-version"], capture_output=True, timeout=5).returncode == 0
+        p = shutil.which("ffmpeg")
+        if p:
+            return p
+    except Exception:
+        pass
+
+    # 2) 常见安装路径 (含 U 盘 / overlay 场景)
+    for c in ("/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/bin/ffmpeg",
+              "/overlay/usr/bin/ffmpeg", "/mnt/sda1/usr/bin/ffmpeg",
+              "/mnt/sdb1/usr/bin/ffmpeg"):
+        if os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+
+    # 3) 从 opkg 安装记录里找真实路径
+    try:
+        listfile = "/usr/lib/opkg/info/ffmpeg.list"
+        if os.path.isfile(listfile):
+            with open(listfile, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    line = line.strip()
+                    if (line.endswith("/ffmpeg") and os.path.isfile(line)
+                            and os.access(line, os.X_OK)):
+                        return line
+    except Exception:
+        pass
+
+    return None
+
+
+def check_ffmpeg():
+    exe = find_ffmpeg()
+    if not exe:
+        return False
+    try:
+        return subprocess.run([exe, "-version"], capture_output=True, timeout=5).returncode == 0
     except Exception:
         return False
 
@@ -598,8 +650,9 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id):
         "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36\r\n"
     )
     
+    ffmpeg_exe = find_ffmpeg() or "ffmpeg"
     cmd = [
-        "ffmpeg", "-y",
+        ffmpeg_exe, "-y",
         "-allowed_extensions", "ALL",
         "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
         "-threads", config.get('ffmpeg_threads', '2'),
@@ -1188,8 +1241,10 @@ class Handler(BaseHTTPRequestHandler):
             return {"config": config}
         
         elif path == '/api/system':
+            _ff = find_ffmpeg()
             return {
-                "ffmpeg_installed": check_ffmpeg(),
+                "ffmpeg_installed": bool(_ff and check_ffmpeg()),
+                "ffmpeg_path": _ff or "",
                 "python_ok": True,
                 "download_path": config.get('download_path', DEFAULT_DOWNLOAD_PATH),
                 "sources_count": len(load_sources()),
@@ -1309,7 +1364,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/api/config':
             for k, v in data.items():
                 config[k] = str(v)
-            save_config()
+            ok, err = save_config()
+            if not ok:
+                return {"success": False, "error": err}
             return {"success": True, "config": config}
         
         return {"error": "Not found: " + path}
@@ -1329,7 +1386,8 @@ def run_server(host='127.0.0.1', port=8899):
     print(f"  🔌 API:    http://{host}:{port}")
     print(f"  📁 下载:   {config.get('download_path', DEFAULT_DOWNLOAD_PATH)}")
     print(f"  🔧 源:     {len(load_sources())} 个 ({len(get_enabled_sources())} 启用)")
-    print(f"  🎞️ FFmpeg: {'✅ ' + subprocess.run(['ffmpeg','-version'],capture_output=True).stdout.decode().splitlines()[0] if check_ffmpeg() else '❌ 未安装'}")
+    _ff = find_ffmpeg()
+    print(f"  🎞️ FFmpeg: {'✅ ' + subprocess.run([_ff,'-version'],capture_output=True).stdout.decode(errors='ignore').splitlines()[0] if _ff else '❌ 未安装'}")
     print(f"  🚀 aria2c: {'✅ 运行中' if aria2c_running else ('❌ ' + ('未安装' if not subprocess.run(['which','aria2c'],capture_output=True).returncode else '未启动'))}")
     print(f"{'='*55}\n")
     

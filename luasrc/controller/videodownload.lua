@@ -24,8 +24,10 @@ function api_handler()
 	local host = "127.0.0.1"
 	
 	local method = http.getenv("REQUEST_METHOD") or "GET"
-	local uri = http.getenv("REQUEST_URI") or ""
-	local path = uri:gsub("^/admin/services/videodownload/api", "")
+	-- uhttpd 下 REQUEST_URI 可能带 /cgi-bin/luci 前缀(如 /cgi-bin/luci/admin/services/videodownload/api/api/system)
+	-- 也可能不带(如 /admin/services/videodownload/api/api/system), 两种都要能提取出 /api/xxx
+	local uri = http.getenv("REQUEST_URI") or http.getenv("PATH_INFO") or ""
+	local path = uri:match("/videodownload/api(.*)$") or ""
 	local query = ""
 	
 	-- 提取查询参数
@@ -56,14 +58,17 @@ function api_handler()
 		f:write(body)
 		f:close()
 		cmd = string.format(
-			'curl -s -X POST -H "Content-Type: application/json" -d @%s "%s" && rm -f %s',
+			'curl -s --max-time 10 -X POST -H "Content-Type: application/json" -d @%s "%s"; rm -f %s',
 			tmpfile, url, tmpfile
 		)
 	else
-		cmd = string.format('curl -s "%s"', url)
+		cmd = string.format('curl -s --max-time 10 "%s"', url)
 	end
 	
 	local result = util.exec(cmd)
+	if not result or result == "" then
+		result = '{"error":"后端服务无响应，请重启服务：/etc/init.d/videodownload restart"}'
+	end
 	http.prepare_content("application/json")
 	http.write(result)
 end

@@ -522,7 +522,9 @@ async function vdApi(method, ep, data){
     const o = {method, headers:{'Content-Type':'application/json'}};
     if(data) o.body = JSON.stringify(data);
     const r = await fetch(API + ep, o);
-    return await r.json();
+    const text = await r.text();
+    try{ return JSON.parse(text); }
+    catch(e){ return {error:'HTTP ' + r.status + ': ' + text.slice(0,150)}; }
   }catch(e){ return {error:e.message}; }
 }
 
@@ -549,7 +551,8 @@ async function vdCheckSystem(){
   const fb = document.getElementById('vd-h-ffmpeg');
   const ab = document.getElementById('vd-h-aria2');
   const sb = document.getElementById('vd-h-sources');
-  fb.textContent = '🎞️ FFmpeg: ' + (s.ffmpeg_installed?'✅':'❌未安装');
+  const ffName = s.ffmpeg_path ? String(s.ffmpeg_path).split('/').pop() : '';
+  fb.textContent = '🎞️ FFmpeg: ' + (s.ffmpeg_installed ? ('✅ ' + ffName) : '❌未安装');
   fb.className = 'vd-h-badge ' + (s.ffmpeg_installed?'ok':'err');
   ab.textContent = '🚀 aria2: ' + (s.aria2c_installed?'✅':'❌');
   ab.className = 'vd-h-badge ' + (s.aria2c_installed?'ok':'err');
@@ -992,13 +995,20 @@ async function vdLoadConfig(){
 
 async function vdSaveConfig(){
   const cfg = {
-    download_path: document.getElementById('vd-cfg-path').value,
-    api_port: document.getElementById('vd-cfg-port').value,
+    download_path: document.getElementById('vd-cfg-path').value.trim(),
+    api_port: document.getElementById('vd-cfg-port').value.trim(),
     ffmpeg_threads: document.getElementById('vd-cfg-ffthreads').value,
     thread_num: document.getElementById('vd-cfg-threads').value,
   };
+  if(!cfg.download_path){ alert('❌ 下载路径不能为空'); return; }
+  if(!/^\d+$/.test(cfg.api_port)){ alert('❌ 端口必须是数字'); return; }
   const r = await vdApi('POST','/api/config',cfg);
-  alert(r.success?'✅ 保存成功':'❌ 保存失败');
+  if(r.success){
+    alert('✅ 保存成功');
+  }else{
+    const detail = r.error || (typeof r === 'string' ? r : '');
+    alert('❌ 保存失败' + (detail ? '：' + String(detail).slice(0,200) : ''));
+  }
 }
 
 function vdRestart(){
