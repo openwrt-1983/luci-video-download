@@ -3,6 +3,7 @@
 	local api_port = uci:get("videodownload", "main", "api_port") or "8899"
 	local download_path = uci:get("videodownload", "main", "download_path") or "/mnt/sdb1/downloads"
 -%>
+<%+header%>
 <style>
 /*
  * 🔒 零全局污染: 所有样式都限定在 .vd-wrap 作用域内
@@ -1082,3 +1083,4 @@ setInterval(()=>{
   if(a && a.textContent.includes('日志') && vdAutoLog){ vdLoadLogs(); vdLoadSpeedMonitor(); }
 }, 2000);
 </script>
+<%+footer%>
