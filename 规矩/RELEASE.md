@@ -52,7 +52,7 @@ Package: luci-video-download
 Version: 3.2.0-1
 Section: utils
 Architecture: all
-Depends: python3-light, python3-urllib, ffmpeg, luci
+Depends: python3-light, python3-uuid, python3-urllib, ffmpeg, luci-base
 ...
 EOF
 
@@ -119,7 +119,7 @@ curl -X POST "https://uploads.github.com/repos/${REPO}/releases/<RELEASE_ID>/ass
 
 ```bash
 opkg update
-opkg install python3-light python3-urllib ffmpeg
+opkg install python3-light python3-uuid python3-urllib ffmpeg luci-base
 wget https://github.com/openwrt-1983/luci-video-download/releases/download/v3.2.0/luci-video-download_3.2.0-1_all.ipk -O /tmp/lvd.ipk
 opkg install /tmp/lvd.ipk
 ```

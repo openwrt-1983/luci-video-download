@@ -199,7 +199,7 @@ gzip -c inner.tar > luci-video-download_3.2.0-1_x86_64.ipk
 
 ```bash
 opkg update
-opkg install python3-light python3-urllib ffmpeg luci-base
+opkg install python3-light python3-uuid python3-urllib ffmpeg luci-base
 
 wget https://github.com/openwrt-1983/luci-video-download/releases/download/v3.2.0/luci-video-download_3.2.0-1_x86_64.ipk -O /tmp/lvd.ipk
 opkg install /tmp/lvd.ipk
