@@ -152,6 +152,57 @@ def save_sources(sources):
 def get_enabled_sources():
     return [s for s in load_sources() if s.get('enabled', True)]
 
+def smart_add_source(raw, name=None):
+    """
+    智能添加: 用户只贴一个地址, 自动判断类型并推断接口。
+    返回 (result_dict)。支持:
+      1) TVBox 订阅 JSON → 复用 import_subscription 批量导入
+      2) 单条 VOD API (返回 {"list":[...]}) → 推断 search/detail 后添加
+      3) 其它 → 明确报错, 不瞎加
+    """
+    raw = (raw or '').strip()
+    if not raw:
+        return {"success": False, "error": "地址不能为空"}
+    if not raw.startswith(('http://', 'https://')):
+        return {"success": False, "error": "地址必须以 http:// 或 https:// 开头"}
+
+    data = http_get(raw, timeout=15)
+    if not data:
+        return {"success": False, "error": "无法访问该地址（超时或无法连接）"}
+
+    # 清理订阅 JSON 里常见的注释 (只匹配行首 //, 不能误伤 URL 里的 https://)
+    clean = re.sub(r'(?m)^\s*//[^\n]*$', '', data)
+    clean = re.sub(r'/\*.*?\*/', '', clean, flags=re.DOTALL)
+    try:
+        j = json.loads(clean)
+    except Exception:
+        return {"success": False,
+                "error": "该地址返回的不是 JSON 接口（可能是网页）。需要返回 {\"list\":[...]} 的API地址，或TVBox订阅JSON地址"}
+
+    # 订阅配置: 有 sites 数组
+    if isinstance(j, dict) and ('sites' in j or ('data' in j and isinstance(j['data'], dict) and 'sites' in j['data'])):
+        r = import_subscription(raw)
+        r['message'] = ("订阅导入: 新增 %d 个, 跳过 %d 个(爬虫/不可搜索源不支持)" %
+                        (r.get('imported', 0), len(r.get('skipped', [])))) if r.get('success') else r.get('error', '导入失败')
+        return r
+
+    # 单条 VOD API: 返回 list/vod
+    if isinstance(j, dict) and ('list' in j or 'vod' in j):
+        su = raw
+        if '{keyword}' not in su:
+            # 尝试常见搜索参数: wd / keyword
+            if 'wd=' not in su and 'keyword=' not in su:
+                sep = '&' if '?' in su else '?'
+                su = su + sep + 'wd={keyword}'
+        du = su.replace('ac=list', 'ac=detail').replace('wd={keyword}', 'ids={id}').replace('keyword={keyword}', 'ids={id}')
+        nm = (name or '').strip() or urlparse(raw).netloc or '新源'
+        src, err = add_source(nm, su, du)
+        if err:
+            return {"success": False, "error": err}
+        return {"success": True, "imported": 1, "message": "已添加: " + nm, "sources": [src]}
+
+    return {"success": False, "error": "无法识别的 JSON 结构（既不是订阅也不是VOD接口）"}
+
 def add_source(name, search_url, detail_url=None):
     """添加新源"""
     sources = load_sources()
@@ -212,8 +263,8 @@ def import_subscription(sub_url):
     if not data:
         return {"success": False, "error": "无法下载订阅链接", "imported": 0}
     
-    # 清理注释 (TVBox JSON 里可能有 // 注释)
-    data_clean = re.sub(r'//[^\n]*\n', '\n', data)
+    # 清理注释 (TVBox JSON 里可能有 // 注释; 只匹配行首, 不误伤 https://)
+    data_clean = re.sub(r'(?m)^\s*//[^\n]*$', '', data)
     data_clean = re.sub(r'/\*.*?\*/', '', data_clean, flags=re.DOTALL)
     
     try:
@@ -238,6 +289,7 @@ def import_subscription(sub_url):
     
     imported = []
     skipped = []
+    sources = load_sources()   # 必须循环前初始化: 全被跳过时, 末尾 save_sources 仍需它
     
     for site in sites:
         if not isinstance(site, dict):
@@ -414,15 +466,31 @@ def ensure_dir(path):
     return path
 
 # ============= HTTP 工具 =============
+def _ascii_url(url):
+    """中文域名转 punycode (IDNA), urllib 不接受非 ASCII 主机名。
+    例: https://盒子迷.top/禁止贩卖 → https://xn--85x722f.top/%E7%A6%81%E6%AD%A2%E8%B4%A9%E5%8D%96"""
+    try:
+        p = urlparse(url)
+        if not p.netloc or p.netloc.isascii():
+            return url
+        host = p.netloc.split('@')[-1].split(':')[0]   # 去掉 userinfo/端口
+        ascii_host = host.encode('idna').decode('ascii')
+        netloc = p.netloc.replace(host, ascii_host)
+        # 路径里的中文交给 urllib.parse 做百分号编码
+        path = urllib.parse.quote(p.path, safe='/%=?&:+,~#{}')
+        return urllib.parse.urlunparse((p.scheme, netloc, path, p.params, p.query, p.fragment))
+    except Exception:
+        return url
+
 def http_get(url, timeout=12, headers=None):
     if headers is None:
         headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
             'Accept': 'application/json, text/plain, */*',
-            'Referer': urlparse(url).scheme + '://' + urlparse(url).netloc + '/',
+            'Referer': urlparse(_ascii_url(url)).scheme + '://' + urlparse(_ascii_url(url)).netloc + '/',
         }
     try:
-        req = urllib.request.Request(url, headers=headers)
+        req = urllib.request.Request(_ascii_url(url), headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read().decode('utf-8', errors='ignore')
     except Exception as e:
@@ -432,7 +500,7 @@ def http_get(url, timeout=12, headers=None):
 def http_post(url, data):
     try:
         req = urllib.request.Request(
-            url,
+            _ascii_url(url),
             data=json.dumps(data).encode('utf-8'),
             headers={'Content-Type': 'application/json'},
             method='POST'
@@ -1314,6 +1382,10 @@ class Handler(BaseHTTPRequestHandler):
             
             return result
         
+        elif path == '/api/sources/smart-add':
+            """智能添加: 只贴一个地址, 自动判断订阅/单条API并推断接口"""
+            return smart_add_source(data.get('url', ''), data.get('name'))
+
         elif path == '/api/sources/bulk-add':
             """批量手动添加"""
             sources_list = data.get('sources', [])

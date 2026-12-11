@@ -230,31 +230,38 @@
   <!-- ============ 1. 源管理 ============ -->
   <div id="vd-tab-sources">
     <div class="vd-panel">
-      <h3>➕ 添加新源</h3>
-      <div class="vd-form-grid">
-        <div class="vd-form-item">
-          <label>源名称（便于识别）</label>
-          <input type="text" class="vd-input" id="vd-src-name" placeholder="例如：SoJson 综合源">
-        </div>
-        <div class="vd-form-item">
-          <label>测试关键词</label>
-          <input type="text" class="vd-input" id="vd-src-test-kw" value="流浪地球" placeholder="用于测试源是否可用">
-        </div>
-        <div class="vd-form-item" style="grid-column:1/-1;">
-          <label>🔍 搜索接口 URL（必须，用 {keyword} 代替关键词）</label>
-          <input type="text" class="vd-input" id="vd-src-search" placeholder="https://api.xxx.com/api/vod/?ac=list&wd={keyword}">
-        </div>
-        <div class="vd-form-item" style="grid-column:1/-1;">
-          <label>📄 详情接口 URL（可选，用 {id} 代替vod_id）</label>
-          <input type="text" class="vd-input" id="vd-src-detail" placeholder="https://api.xxx.com/api/vod/?ac=detail&ids={id}（留空则自动推断）">
+      <h3>➕ 添加源（贴一个地址就行）</h3>
+      <div class="vd-form-item" style="margin-bottom:12px;">
+        <label>播放源地址（粘贴一条，点添加；可留空名字）</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input type="text" class="vd-input" id="vd-src-url" style="flex:1;min-width:240px;" placeholder="粘贴 API 地址或 TVBox 订阅地址">
+          <input type="text" class="vd-input" id="vd-src-name" style="width:150px;" placeholder="名字(选填)">
+          <button class="vd-btn vd-btn-purple" onclick="vdAddSource()">✨ 添加</button>
         </div>
       </div>
-      <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="vd-btn vd-btn-purple" onclick="vdAddSource()">✨ 添加源</button>
-        <button class="vd-btn vd-btn-gray" onclick="vdTestNewSource()">🔬 先测试再添加</button>
+      <div id="vd-add-result" style="display:none;margin-top:10px;padding:10px 12px;border-radius:8px;font-size:12px;"></div>
+      <div style="margin-top:6px;font-size:12px;color:#9ca3af;">
+        💡 一条一条加：贴一个 API 地址或订阅地址即可，接口自动推断。加完在下面列表里可以 ✏️编辑 / 🗑️删除。
       </div>
-      <div style="margin-top:12px;padding:12px;background:#fffbeb;border-radius:8px;font-size:12px;color:#92400e;">
-        💡 <b>提示：</b>通用 VOD API 格式为 JSON，搜索返回 <code>{"list":[{"vod_id":"1","vod_name":"xxx",...}]}</code>，详情返回 <code>{"list":[{"vod_play_from":"源名$$$","vod_play_url":"名$URL#名$URL"}]}</code>
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer;font-size:12px;color:#6b7280;">🔧 高级：手动填写接口（懂格式再用）</summary>
+        <div class="vd-form-grid" style="margin-top:10px;">
+          <div class="vd-form-item" style="grid-column:1/-1;">
+            <label>🔍 搜索接口 URL（用 {keyword} 代替关键词）</label>
+            <input type="text" class="vd-input" id="vd-src-search" placeholder="https://api.xxx.com/api/vod/?ac=list&wd={keyword}">
+          </div>
+          <div class="vd-form-item" style="grid-column:1/-1;">
+            <label>📄 详情接口 URL（可选，用 {id} 代替vod_id）</label>
+            <input type="text" class="vd-input" id="vd-src-detail" placeholder="https://api.xxx.com/api/vod/?ac=detail&ids={id}（留空则自动推断）">
+          </div>
+          <div class="vd-form-item">
+            <label>测试关键词</label>
+            <input type="text" class="vd-input" id="vd-src-test-kw" value="流浪地球" placeholder="用于测试源是否可用">
+          </div>
+        </div>
+      </details>
+      <div style="margin-top:12px;">
+        <button class="vd-btn vd-btn-gray" onclick="vdTestNewSource()">🔬 用高级模式测试接口</button>
       </div>
     </div>
 
@@ -580,25 +587,52 @@ async function vdLoadSources(){
   }).join('');
 }
 
+function vdAddResult(msg, ok){
+  const el = document.getElementById('vd-add-result');
+  if(!el) return;
+  el.style.display = 'block';
+  el.style.background = ok ? '#ecfdf5' : '#fef2f2';
+  el.style.color = ok ? '#065f46' : '#991b1b';
+  el.textContent = (ok?'✅ ':'❌ ') + msg;
+}
 async function vdAddSource(){
-  const name = document.getElementById('vd-src-name').value.trim();
+  const url = document.getElementById('vd-src-url').value.trim();
   const su = document.getElementById('vd-src-search').value.trim();
-  const du = document.getElementById('vd-src-detail').value.trim();
-  if(!name || !su){alert('名称和搜索URL必填');return;}
-  
-  if(vdSources.length >= 99){alert('已达上限99个源');return;}
-  
-  const r = await vdApi('POST','/api/sources/add',{name,search_url:su,detail_url:du});
-  if(r.success){
-    alert('✅ 添加成功');
-    document.getElementById('vd-src-name').value = '';
-    document.getElementById('vd-src-search').value = '';
-    document.getElementById('vd-src-detail').value = '';
-    vdLoadSources();
-    vdCheckSystem();
-  }else{
-    alert('❌ 失败: ' + (r.error||'未知'));
+  const name = document.getElementById('vd-src-name').value.trim();
+
+  // 极简模式: 只贴地址 → 智能添加
+  if(url){
+    if(vdSources.length >= 99){vdAddResult('已达上限99个源', false);return;}
+    vdAddResult('正在访问并识别地址...', true);
+    const r = await vdApi('POST','/api/sources/smart-add',{url, name});
+    if(r.success){
+      document.getElementById('vd-src-url').value = '';
+      document.getElementById('vd-src-name').value = '';
+      vdAddResult(r.message || '添加成功', true);
+      vdLoadSources(); vdCheckSystem();
+    }else{
+      vdAddResult(r.error || '添加失败', false);
+    }
+    return;
   }
+  // 高级模式: 手动填了搜索接口
+  if(su){
+    if(!name){vdAddResult('高级模式请填名字', false);return;}
+    if(vdSources.length >= 99){vdAddResult('已达上限99个源', false);return;}
+    const du = document.getElementById('vd-src-detail').value.trim();
+    const r = await vdApi('POST','/api/sources/add',{name,search_url:su,detail_url:du});
+    if(r.success){
+      document.getElementById('vd-src-search').value = '';
+      document.getElementById('vd-src-detail').value = '';
+      document.getElementById('vd-src-name').value = '';
+      vdAddResult('添加成功: ' + name, true);
+      vdLoadSources(); vdCheckSystem();
+    }else{
+      vdAddResult(r.error || '添加失败', false);
+    }
+    return;
+  }
+  vdAddResult('请先粘贴一个地址（或展开高级填搜索接口）', false);
 }
 
 async function vdTestNewSource(){
