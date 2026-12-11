@@ -23,6 +23,13 @@
 > `logread | grep -i procd` 看 `crash loop N crashes`。
 > 修复：`opkg install python3-uuid`。
 > 官方依据：https://openwrt.org/packages/pkgdata/python3-uuid （uuid 是独立包，依赖 python3-light + libuuid1）
+>
+> ⚠️ **同类第二坑（2026-12-11）**：uuid 修好后后端又在**第 28 行**崩 `from concurrent.futures import ...`。
+> `concurrent.futures` 同样是 python3-light 拆出去的模块，需独立包才能 import。
+> **根治方案（已采用）**：不用它了——多源并发搜索改用标准库 `threading.Thread` 分批并发重写
+> （threading 是核心模块，python3-light 自带）。后端从此**不再依赖 concurrent.futures**，
+> 少一个拆分包就少一类崩溃。官方依据：OpenWrt `packages/lang/python/python3/Makefile`
+> 中 `python3-light` 的 filespec 用 `PYTHON3_LIB_FILES_DEL` 剔除了大量标准库到独立子包。
 
 ---
 
@@ -78,12 +85,11 @@ urllib.request    HTTP 请求
 urllib.parse      URL 解析
 json              订阅/源解析
 os/os.path        文件操作
-threading         下载任务线程
+threading         下载任务线程 + 多源并发搜索 (v3.2.1 起, 替代 concurrent.futures)
 subprocess        调用 ffmpeg
-re                正则匹配 uuid
+re                正则匹配
 http.server       简单 HTTP API
-concurrent.futures 多源并发搜索
-time/uuid         杂项
+time/uuid         杂项 (uuid 需 python3-uuid 包)
 ```
 
 **不需要 pip install 任何东西。**

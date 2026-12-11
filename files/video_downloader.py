@@ -25,7 +25,6 @@ import urllib.parse
 import urllib.error
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, urljoin
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ============= 路径 =============
 STATE_DIR = "/tmp/videodownload"
@@ -506,26 +505,38 @@ def search_video(keyword, source_ids=None):
     print(f"\n🔍 搜索: {keyword} (从 {len(sources)} 个源)")
     
     all_results = []
+    per_source = [[] for _ in sources]   # 每个源的结果独立存放, 避免写竞争
+
+    # 并发搜索: 用标准库 threading, 不依赖 concurrent.futures
+    # (OpenWrt python3-light 把 concurrent.futures 拆成独立包, 缺了会崩溃)
+    threads = []
+    def worker(idx, src):
+        try:
+            per_source[idx] = search_from_source(src, keyword)
+            print(f"  ✅ {src['name']}: {len(per_source[idx])} 条")
+        except Exception as e:
+            print(f"  ❌ {src['name']}: {e}")
+
+    # 最多 5 个线程并发
+    max_workers = min(len(sources), 5)
+    for start in range(0, len(sources), max_workers):
+        batch = []
+        for idx in range(start, min(start + max_workers, len(sources))):
+            t = threading.Thread(target=worker, args=(idx, sources[idx]))
+            t.start()
+            batch.append(t)
+        for t in batch:
+            t.join()
+
+    # 按源顺序汇总 + 去重 (同名 + 同类型算重复)
     seen = set()
-    
-    # 并发搜索
-    with ThreadPoolExecutor(max_workers=min(len(sources), 5)) as pool:
-        futures = {pool.submit(search_from_source, src, keyword): src for src in sources}
-        
-        for future in as_completed(futures):
-            src = futures[future]
-            try:
-                results = future.result()
-                print(f"  ✅ {src['name']}: {len(results)} 条")
-                for r in results:
-                    # 去重: 同名 + 同类型 算重复
-                    key = (r['name'], r['type'])
-                    if key not in seen:
-                        seen.add(key)
-                        all_results.append(r)
-            except Exception as e:
-                print(f"  ❌ {src['name']}: {e}")
-    
+    for results in per_source:
+        for r in results:
+            key = (r['name'], r['type'])
+            if key not in seen:
+                seen.add(key)
+                all_results.append(r)
+
     print(f"📊 合计: {len(all_results)} 条 (去重后)")
     return all_results
 

@@ -2,6 +2,15 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### 根治后端第 28 行崩溃：去除 concurrent.futures 依赖（2026-12-11）
+- 🐛 uuid 修好后后端又在**第 28 行**崩 `from concurrent.futures import ...`：
+  OpenWrt 的 python3-light 把 concurrent.futures 也拆成独立包，缺了直接 ModuleNotFoundError →
+  procd crash loop → 8899 起不来 → 徽章永远"未安装"（同一坑第二次）。
+- 🔧 **根治**：多源并发搜索改用标准库 `threading.Thread` 分批并发重写，彻底不依赖 concurrent.futures
+  （threading 是 python3-light 自带核心模块）。实测 7 源 14 条结果汇总正常。
+- 📝 DEPENDENCY.md 记录此坑与官方依据，Python 依赖清单同步更新。
+- 📦 重打 _all IPK（SHA256 999ee1a7...），包内验证无 concurrent.futures import。
+
 ### 清除 aria2 残留死代码 + 修复徽章 API 路径（本轮）
 - 🐛 修复 FFmpeg 徽章永远显示"未安装"的真正根因：前端 `vdApi('GET','/system')` 漏了 `/api` 前缀，
   经 LuCI 代理转发成 `8899/system`（后端只有 `/api/system`）→ 404 非 JSON → 前端拿不到 `ffmpeg_installed`。
