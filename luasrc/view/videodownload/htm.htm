@@ -28,22 +28,23 @@
 .vd-wrap textarea { font-family: inherit; }
 
 /* ========== 头部 ========== */
-/* 纯色背景替代渐变, 白字更锐利不发虚 */
+/* 深青绿纯色背景: 摆脱原先深蓝底配小号白字发虚的问题, 白字对比度更高更锐利 */
 .vd-wrap .vd-head {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
 	padding: 18px 22px;
-	background: #2c3e6b;
+	background: #0f766e;
 	color: #fff;
 	border-radius: 14px;
 	margin-bottom: 16px;
 }
 .vd-wrap .vd-head h1 { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 10px; margin: 0; }
-.vd-wrap .vd-head .vd-sub { font-size: 12px; margin-top: 4px; }
+/* 副标题加大字号并加字重, 纯白不透明白字, 解决看不清 */
+.vd-wrap .vd-head .vd-sub { font-size: 13px; font-weight: 500; color: #fff; margin-top: 5px; }
 .vd-wrap .vd-head-r { display: flex; gap: 8px; flex-wrap: wrap; }
 /* 去掉 backdrop-filter: blur() 和半透明背景 —— 它们是徽章文字发虚的元凶 */
-.vd-wrap .vd-h-badge { padding: 5px 12px; background: #4557a8; border-radius: 20px; font-size: 12px; font-weight: 600; }
+.vd-wrap .vd-h-badge { padding: 5px 12px; background: #149d8b; border-radius: 20px; font-size: 12px; font-weight: 600; }
 .vd-wrap .vd-h-badge.ok { background: #16855c; }
 .vd-wrap .vd-h-badge.err { background: #c0392b; }
 
