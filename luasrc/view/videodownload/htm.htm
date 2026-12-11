@@ -421,6 +421,12 @@
             <option value="4">4 (高性能)</option>
           </select>
         </div>
+        <div class="vd-form-item" style="grid-column:1/-1;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="vd-cfg-adult" style="width:17px;height:17px;cursor:pointer;">
+            🔞 包含成人内容 <span style="font-size:11px;font-weight:400;opacity:.75;">(勾选后搜索全部源；不勾选只搜普通源，默认不勾选)</span>
+          </label>
+        </div>
       </div>
       <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
         <button class="vd-btn vd-btn-success" onclick="vdSaveConfig()">💾 保存设置</button>
@@ -637,8 +643,10 @@ async function vdUploadConfig(){
     }catch(e){ files.push({name: f.name, content: ''}); }
   }
   const prefix = document.getElementById('vd-upload-prefix').value.trim();
+  const adultBox = document.getElementById('vd-cfg-adult');
+  const includeAdult = adultBox && adultBox.checked ? '1' : '0';
   vdUploadResult('正在解析导入...', true);
-  const r = await vdApi('POST', '/api/sources/upload-files', {files: files, name_prefix: prefix});
+  const r = await vdApi('POST', '/api/sources/upload-files', {files: files, name_prefix: prefix, include_adult: includeAdult});
   if(r.success){
     let msg = (r.message || ('新增 ' + r.imported + ' 个源'));
     if(r.results){
@@ -1066,6 +1074,7 @@ async function vdLoadConfig(){
     document.getElementById('vd-cfg-port').value = r.config.api_port || '8899';
     const setSel = (id,val)=>{const s=document.getElementById(id);for(let o of s.options)if(o.value===val)o.selected=true;};
     setSel('vd-cfg-ffthreads', r.config.ffmpeg_threads || '2');
+    document.getElementById('vd-cfg-adult').checked = ['1','true','True'].includes(String(r.config.include_adult));
   }
 }
 
@@ -1074,6 +1083,7 @@ async function vdSaveConfig(){
     download_path: document.getElementById('vd-cfg-path').value.trim(),
     api_port: document.getElementById('vd-cfg-port').value.trim(),
     ffmpeg_threads: document.getElementById('vd-cfg-ffthreads').value,
+    include_adult: document.getElementById('vd-cfg-adult').checked ? '1' : '0',
   };
   if(!cfg.download_path){ alert('❌ 下载路径不能为空'); return; }
   if(!/^\d+$/.test(cfg.api_port)){ alert('❌ 端口必须是数字'); return; }

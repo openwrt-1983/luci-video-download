@@ -211,10 +211,11 @@ def import_from_nav_page(links, name=None):
             api = str(s.get('api', '')).strip()
             if not nm or not api:
                 continue
-            if str(s.get('type', 0)) == '3' or s.get('is_adult') is True or '🔞' in nm:
-                continue   # 爬虫/成人, 用不上
+            if str(s.get('type', 0)) == '3':
+                continue   # 爬虫源用不上; 成人源交给 import_config_content 按开关决定
             usable += 1
-            candidates.append({'name': nm, 'api': api, 'type': s.get('type', 1)})
+            candidates.append({'name': nm, 'api': api, 'type': s.get('type', 1),
+                               'is_adult': (s.get('is_adult') is True or '🔞' in nm)})
         detail.append("✅ %s: %d个源(可用%d)" % (url[:45], len(sites), usable))
     if not candidates:
         return {"success": False, "imported": 0,
@@ -339,6 +340,8 @@ def import_subscription(sub_url):
     """
     # 下载订阅
     print(f"📥 导入订阅: {sub_url}")
+    read_config()
+    include_adult = str(config.get('include_adult', '0')) in ('1', 'true', 'True')
     data = http_get(sub_url, timeout=15)
     if not data:
         return {"success": False, "error": "无法下载订阅链接", "imported": 0}
@@ -395,6 +398,12 @@ def import_subscription(sub_url):
         if str(searchable) not in ('1', 'true', 'True', ''):
             skipped.append(f"⏭️  {name}: 不可搜索")
             continue
+
+        # 成人源按开关决定 (与上传/搜索一致)
+        adult_flag = site.get('is_adult') is True or '🔞' in name
+        if adult_flag and not include_adult:
+            skipped.append(f"⏭️  {name}: 成人源跳过(未勾选包含成人)")
+            continue
         
         # 构建搜索/详情 URL
         search_url = api
@@ -441,6 +450,8 @@ def import_subscription(sub_url):
             "timeout": 10,
             "from_subscription": sub_url[:60],
         }
+        if adult_flag:
+            new_src["is_adult"] = True
         sources.append(new_src)
         imported.append(new_src)
     
@@ -490,12 +501,17 @@ def add_sources_bulk(sources_list):
     save_sources(sources)
     return added, skipped
 
-def import_config_content(content, name_prefix=None):
+def import_config_content(content, name_prefix=None, include_adult=None):
     """解析上传的配置文件内容(任意后缀名, 按文本读)。
     支持: api_site 字典(用户 config.json 那种) / sites 数组 / 单条 API。
-    格式不对(非JSON)明确报错; 跳过成人源、爬虫源(type=3)、不可搜索、重复。
-    name_prefix: 可选名称前缀, 自定义导入源的显示名。最多99条。
+    格式不对(非JSON)明确报错; 爬虫源(type=3)、不可搜索、重复一律跳过。
+    成人源: include_adult 为真则导入并打 is_adult 标记, 否则跳过。
+    name_prefix: 可选名称前缀, 自定义导入源的显示名。
+    include_adult: None 时沿用全局 config['include_adult'] (默认0=过滤)。
     """
+    if include_adult is None:
+        read_config()
+        include_adult = str(config.get('include_adult', '0')) in ('1', 'true', 'True')
     if not content or not content.strip():
         return {"success": False, "error": "文件内容为空"}
     # 清理注释(只匹配行首 //, 不误伤 https://)
@@ -531,9 +547,10 @@ def import_config_content(content, name_prefix=None):
         if not name or not api:
             skipped.append("缺 name/api")
             continue
-        # 成人源跳过(用户配置里这类很多, 之前已明确不导入)
-        if site.get('is_adult') is True or '🔞' in name:
-            skipped.append(name + ": 成人源跳过")
+        # 成人源: 勾选"包含成人"才导入(并打标记供搜索过滤), 否则跳过
+        adult_flag = site.get('is_adult') is True or '🔞' in name
+        if adult_flag and not include_adult:
+            skipped.append(name + ": 成人源跳过(未勾选包含成人)")
             continue
         if str(site.get('type', 0)) == '3':
             skipped.append(name + ": type=3 爬虫源跳过")
@@ -558,14 +575,17 @@ def import_config_content(content, name_prefix=None):
         if len(sources) + len(added) >= MAX_SOURCES:
             skipped.append(name + f": 达{MAX_SOURCES}个上限")
             break
-        added.append({
+        new_src = {
             "id": "src_" + str(uuid.uuid4())[:8],
             "name": name,
             "enabled": True,
             "search_url": su,
             "detail_url": du,
             "timeout": 10,
-        })
+        }
+        if adult_flag:
+            new_src["is_adult"] = True   # 打标记, 搜索时按开关过滤
+        added.append(new_src)
     sources.extend(added)
     save_sources(sources)
     adult_n = sum(1 for s in skipped if '成人源' in s)
@@ -601,6 +621,7 @@ def read_config():
     config.setdefault('auto_start', '1')
     config.setdefault('ffmpeg_threads', '2')
     config.setdefault('max_concurrent_downloads', '2')
+    config.setdefault('include_adult', '0')   # 成人内容过滤: 默认0=只搜非成人, 1=全部搜索
     return config
 
 def save_config():
@@ -757,7 +778,13 @@ def search_video(keyword, source_ids=None):
     sources = get_enabled_sources()
     if source_ids:
         sources = [s for s in sources if s['id'] in source_ids]
-    
+
+    # 成人内容过滤: 默认只搜非成人源, 勾选"包含成人"后全搜
+    read_config()
+    include_adult = str(config.get('include_adult', '0')) in ('1', 'true', 'True')
+    if not include_adult:
+        sources = [s for s in sources if not s.get('is_adult')]
+
     if not sources:
         return []
     
@@ -1587,7 +1614,8 @@ class Handler(BaseHTTPRequestHandler):
             for f in files:
                 fname = str(f.get('name', '未命名'))[:60]
                 content = f.get('content', '')
-                r = import_config_content(content, name_prefix=data.get('name_prefix'))
+                r = import_config_content(content, name_prefix=data.get('name_prefix'),
+                                          include_adult=data.get('include_adult'))
                 if r.get('success'):
                     n = r.get('imported', 0)
                     total_imported += n
@@ -1602,7 +1630,8 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == '/api/sources/upload-file':
             """上传单个配置文件(任意后缀名)解析导入: 格式不对明确报错, 对则解析"""
-            return import_config_content(data.get('content', ''), name_prefix=data.get('name_prefix'))
+            return import_config_content(data.get('content', ''), name_prefix=data.get('name_prefix'),
+                                         include_adult=data.get('include_adult'))
         
         # === 下载 ===
         elif path == '/api/download':
