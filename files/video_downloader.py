@@ -20,6 +20,7 @@ import glob
 import shutil
 import subprocess
 import threading
+import socketserver
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -1298,6 +1299,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         print(f"[{time.strftime('%H:%M:%S')}] {args[0][:100]}")
 
+class SafeHTTPServer(HTTPServer):
+    """覆盖 server_bind, 跳过标准 HTTPServer 里的 socket.getfqdn() 调用.
+
+    OpenWrt python3-light 把 encodings/idna 拆到 python3-codecs 包, 未装时
+    socket.getfqdn() 会抛 LookupError: unknown encoding: idna, 导致 HTTPServer
+    启动即崩. server_name 只用于 Server 响应头和日志, 直接用 host 不影响任何功能.
+    """
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = self.server_address[0] or 'localhost'
+        self.server_port = self.server_address[1]
+
+
 def run_server(host='127.0.0.1', port=8899):
     read_config()
     ensure_state_dir()
@@ -1311,7 +1325,7 @@ def run_server(host='127.0.0.1', port=8899):
     print(f"  🎞️ FFmpeg: {'✅ ' + subprocess.run([_ff,'-version'],capture_output=True).stdout.decode(errors='ignore').splitlines()[0] if _ff else '❌ 未安装'}")
     print(f"{'='*55}\n")
     
-    server = HTTPServer((host, port), Handler)
+    server = SafeHTTPServer((host, port), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -30,6 +30,17 @@
 > （threading 是核心模块，python3-light 自带）。后端从此**不再依赖 concurrent.futures**，
 > 少一个拆分包就少一类崩溃。官方依据：OpenWrt `packages/lang/python/python3/Makefile`
 > 中 `python3-light` 的 filespec 用 `PYTHON3_LIB_FILES_DEL` 剔除了大量标准库到独立子包。
+>
+> ⚠️ **同类第三坑（2026-12-11）**：前两个修好后，后端横幅能打印（FFmpeg ✅ 都显示正常），
+> 但启动仍在 `HTTPServer(...)` 崩溃：`LookupError: unknown encoding: idna`
+> （`socketserver.py:452 → http/server.py:139 → socket.py:793 getfqdn`）。
+> 根因：标准 `HTTPServer.server_bind()` 内部调 `socket.getfqdn()`，而 idna 编解码器被
+> OpenWrt 拆到 `python3-codecs` 包，`python3-light` 不含它。
+> **根治方案（已采用）**：自定义 `SafeHTTPServer`，覆盖 `server_bind()`，跳过 `getfqdn()`，
+> 直接用 host 当 server_name（仅用于 Server 响应头/日志，无功能影响）。后端从此不依赖 idna 编解码器。
+> 官方依据：https://openwrt.org/packages/pkgdata/python3-light （python3-light 剔除 rarely used 库到独立包）
+> **教训总结**：OpenWrt 精简 Python 拆包是系列坑（uuid→concurrent.futures→idna）。
+> 根治靠减少 import / 绕开触发点，而非逐个补包。排查务必用前台直跑看首行 traceback 的**确切行号**。
 
 ---
 

@@ -2,6 +2,16 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### 根治后端第 3 次崩溃：启动 HTTPServer 缺 idna 编码（2026-12-11）
+- 🐛 uuid、concurrent.futures 修好后，横幅能完整打印（FFmpeg ✅ 正常），但启动仍在
+  `HTTPServer(...)` 崩 `LookupError: unknown encoding: idna`
+  （`socket.py:793 getfqdn`）——标准 server_bind 内部调 getfqdn 要用 idna 编解码器，
+  OpenWrt 把它拆到 python3-codecs，python3-light 不含。
+- 🔧 **根治**：自定义 `SafeHTTPServer.server_bind()` 跳过 `getfqdn()`，server_name 直接用 host
+  （仅影响 Server 头/日志，无功能影响）。本地模拟缺 idna 环境实测：原版崩、新版正常响应。
+- 📝 DEPENDENCY.md 记录这第三个拆包坑与官方依据。
+- 📦 重打 _all IPK。
+
 ### 根治后端第 28 行崩溃：去除 concurrent.futures 依赖（2026-12-11）
 - 🐛 uuid 修好后后端又在**第 28 行**崩 `from concurrent.futures import ...`：
   OpenWrt 的 python3-light 把 concurrent.futures 也拆成独立包，缺了直接 ModuleNotFoundError →
