@@ -7,7 +7,7 @@ OpenWrt Video Downloader v3.0
 🔍 多源并发搜索
 🎯 自动探测 m3u8/HLS 下载链接
 🎞️ FFmpeg 全自动: 下载+解密key+合并ts+封装MP4
-🚀 aria2c: 直链多线程
+🐍 直链下载: Python urllib 标准库 (v3.2 起已移除 aria2)
 """
 
 import os
@@ -36,8 +36,6 @@ DEFAULT_DOWNLOAD_PATH = "/mnt/sdb1/downloads"
 
 # ============= 全局 =============
 config = {}
-aria2c_running = False
-aria2c_process = None
 
 # ============= 目录 & 存储 =============
 def ensure_state_dir():
@@ -372,7 +370,6 @@ def read_config():
         pass
     
     config.setdefault('download_path', DEFAULT_DOWNLOAD_PATH)
-    config.setdefault('thread_num', '4')
     config.setdefault('api_port', '8899')
     config.setdefault('api_host', '127.0.0.1')
     config.setdefault('auto_start', '1')
@@ -988,100 +985,13 @@ def start_download(url, name, download_dir=None, engine='auto'):
     
     return task, None
 
-def start_aria2c_if_needed():
-    global aria2c_running, aria2c_process
-    if aria2c_running:
-        return True
-    try:
-        if subprocess.run(["which", "aria2c"], capture_output=True).returncode != 0:
-            return False
-    except Exception:
-        return False
-    
-    port = config.get('aria2_port', '6800')
-    dl_path = config.get('download_path', DEFAULT_DOWNLOAD_PATH)
-    ensure_dir(dl_path)
-    
-    try:
-        aria2c_process = subprocess.Popen(
-            ["aria2c", "--enable-rpc", f"--rpc-listen-port={port}",
-             "--rpc-listen-all", f"--dir={dl_path}",
-             "--max-connection-per-server=" + config.get('thread_num', '4'),
-             "--file-allocation=none", "--daemon=false"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-        time.sleep(2)
-        aria2c_running = True
-        return True
-    except Exception as e:
-        print(f"aria2c start failed: {e}")
-        return False
-
-def aria2_rpc(method, params=None):
-    port = config.get('aria2_port', '6800')
-    url = f"http://localhost:{port}/jsonrpc"
-    payload = {
-        "jsonrpc": "2.0", "id": str(uuid.uuid4()),
-        "method": method, "params": params or []
-    }
-    return http_post(url, payload)
-
-def monitor_aria2(task_id, gid, output_path):
-    time.sleep(2)
-    while True:
-        result = aria2_rpc("aria2.tellStatus", [gid])
-        if not result or 'result' not in result:
-            break
-        info = result['result']
-        status = info.get('status', 'unknown')
-        completed = int(info.get('completedLength', 0))
-        total = int(info.get('totalLength', 0))
-        speed = int(info.get('downloadSpeed', 0))
-        
-        progress = round(completed / total * 100, 1) if total > 0 else 0
-        update_task(task_id,
-                   status='downloading', progress=progress,
-                   speed=format_size(speed) + '/s',
-                   file_size=completed,
-                   last_update=time.strftime('%H:%M:%S'))
-        
-        if status == 'complete':
-            real = os.path.getsize(output_path) if os.path.exists(output_path) else completed
-            update_task(task_id, status='completed', progress=100, file_size=real)
-            break
-        elif status == 'error':
-            update_task(task_id, status='failed', error=info.get('errorMessage', ''))
-            break
-        elif status == 'paused':
-            update_task(task_id, status='paused')
-        
-        time.sleep(3)
-
 def cancel_task(task_id):
     task = get_task_by_id(task_id)
     if not task:
         return False
-    if task.get('aria2_gid'):
-        aria2_rpc("aria2.remove", [task['aria2_gid']])
-    # FFmpeg 进程较难直接 kill，标记取消即可
+    # Python/FFmpeg 下载无法中断进程, 标记取消即可
     update_task(task_id, status='cancelled')
     return True
-
-def pause_task(task_id):
-    task = get_task_by_id(task_id)
-    if task and task.get('aria2_gid'):
-        aria2_rpc("aria2.pause", [task['aria2_gid']])
-        update_task(task_id, status='paused')
-        return True
-    return False
-
-def resume_task(task_id):
-    task = get_task_by_id(task_id)
-    if task and task.get('aria2_gid'):
-        aria2_rpc("aria2.unpause", [task['aria2_gid']])
-        update_task(task_id, status='downloading')
-        return True
-    return False
 
 def get_task_by_id(task_id):
     for t in load_tasks():
@@ -1172,19 +1082,6 @@ class Handler(BaseHTTPRequestHandler):
         # === 任务 ===
         elif path == '/api/tasks':
             tasks = load_tasks()
-            for task in tasks:
-                if task.get('aria2_gid') and task.get('status') == 'downloading':
-                    result = aria2_rpc("aria2.tellStatus", [task['aria2_gid']])
-                    if result and 'result' in result:
-                        info = result['result']
-                        completed = int(info.get('completedLength', 0))
-                        total = int(info.get('totalLength', 0))
-                        speed = int(info.get('downloadSpeed', 0))
-                        task['progress'] = round(completed/total*100, 1) if total > 0 else 0
-                        task['speed'] = format_size(speed) + '/s'
-                        task['file_size'] = completed
-                        if info.get('status') == 'complete':
-                            task['status'] = 'completed'; task['progress'] = 100
             save_tasks(tasks)
             running = [t for t in tasks if t['status'] in ('downloading','pending','paused','merging')]
             done = [t for t in tasks if t['status'] == 'completed']
@@ -1375,10 +1272,6 @@ class Handler(BaseHTTPRequestHandler):
         # === 任务控制 ===
         elif path == '/api/cancel':
             return {"success": cancel_task(data.get('id', ''))}
-        elif path == '/api/pause':
-            return {"success": pause_task(data.get('id', ''))}
-        elif path == '/api/resume':
-            return {"success": resume_task(data.get('id', ''))}
         
         # === 配置 ===
         elif path == '/api/config':
@@ -1398,8 +1291,6 @@ def run_server(host='127.0.0.1', port=8899):
     read_config()
     ensure_state_dir()
     
-    # v3.2 起直链下载统一走 Python, aria2 已移除, 不再启动
-    
     print(f"\n{'='*55}")
     print(f"  🎬 OpenWrt Video Downloader v3.0")
     print(f"  🔌 API:    http://{host}:{port}")
@@ -1407,7 +1298,6 @@ def run_server(host='127.0.0.1', port=8899):
     print(f"  🔧 源:     {len(load_sources())} 个 ({len(get_enabled_sources())} 启用)")
     _ff = find_ffmpeg()
     print(f"  🎞️ FFmpeg: {'✅ ' + subprocess.run([_ff,'-version'],capture_output=True).stdout.decode(errors='ignore').splitlines()[0] if _ff else '❌ 未安装'}")
-    print(f"  🚀 aria2c: 已移除 (v3.2 起直链走 Python)")
     print(f"{'='*55}\n")
     
     server = HTTPServer((host, port), Handler)

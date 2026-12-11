@@ -2,6 +2,18 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### 清除 aria2 残留死代码 + 修复徽章 API 路径（本轮）
+- 🐛 修复 FFmpeg 徽章永远显示"未安装"的真正根因：前端 `vdApi('GET','/system')` 漏了 `/api` 前缀，
+  经 LuCI 代理转发成 `8899/system`（后端只有 `/api/system`）→ 404 非 JSON → 前端拿不到 `ffmpeg_installed`。
+  同类修正 `/logs`→`/api/logs`、`/tasks`→`/api/tasks`（×2），全部 25 处调用均与后端路由一致。
+- 🧹 删除 aria2 残留死代码（v3.2 起已停用但代码未清）：`start_aria2c_if_needed`/`aria2_rpc`/`monitor_aria2`
+  三个从未被调用的函数、全局变量、cancel/pause/resume 与 `/api/tasks` 里的 aria2_gid 分支、
+  配置模板的 `thread_num`/`aria2_port`、启动横幅与文件头旧注释。
+- 🧹 移除前端失效的暂停/继续按钮（Python/FFmpeg 下载不支持暂停，原靠 aria2_gid，点了无反应），
+  保留取消/日志；后端 `/api/pause`、`/api/resume` 死接口一并删除。
+- 🎨 头部蓝框 `#2c3e6b`→深青绿 `#0f766e`，副标题 12px→13px 加粗，徽章默认色配套调整，解决标语白字看不清。
+- 📦 删除旧 x86_64 IPK，仅保留 `luci-video-download_3.2.1-1_all.ipk`；py 语法、包内文件全程校验通过。
+
 ### 按 OpenWrt 官方规范整改（详见 规矩/OPENWRT_STANDARD.md）
 - 🏗️ Makefile 加 `PKGARCH:=all`：本项目纯脚本，应产出通吃所有架构的 all 包（原先是 x86_64 专属）
 - 🏗️ 加 `URL`、修正头部许可证注释（GPL v3 → MIT）、删除无意义的 Build/Prepare/Build/Compile

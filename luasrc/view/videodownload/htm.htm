@@ -944,8 +944,6 @@ async function vdLoadTasks(){
       '<div class="vd-task-foot">' +
         '<span>📊 ' + (t.progress||0) + '% · 💾 ' + (t.file_size?(t.file_size/1024/1024).toFixed(1)+'MB':'--') + ' · ⚡ ' + (t.speed||'0 B/s') + '</span>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-          (t.status==='downloading' ? '<button class="vd-btn vd-btn-xs vd-btn-warn" onclick="vdPause(\'' + t.id + '\')">⏸ 暂停</button>' : '') +
-          (t.status==='paused' ? '<button class="vd-btn vd-btn-xs vd-btn-success" onclick="vdResume(\'' + t.id + '\')">▶ 继续</button>' : '') +
           (t.status==='failed' ? '<button class="vd-btn vd-btn-xs vd-btn-gray" onclick="vdShowLog(\'' + t.id + '\')">📝 日志</button>' : '') +
           (t.status==='downloading'||t.status==='paused'||t.status==='pending'||t.status==='merging' ? '<button class="vd-btn vd-btn-xs vd-btn-danger" onclick="vdCancel(\'' + t.id + '\')">✖ 取消</button>' : '') +
         '</div>' +
@@ -955,8 +953,6 @@ async function vdLoadTasks(){
   }).join('');
 }
 
-async function vdPause(id){await vdApi('POST','/api/pause',{id});vdLoadTasks();}
-async function vdResume(id){await vdApi('POST','/api/resume',{id});vdLoadTasks();}
 async function vdCancel(id){if(!confirm('确定取消？'))return;await vdApi('POST','/api/cancel',{id});vdLoadTasks();}
 async function vdClearDone(){if(!confirm('清除已完成/失败任务？'))return;await vdApi('GET','/api/clear');vdLoadTasks();}
 
