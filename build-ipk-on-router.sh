@@ -119,41 +119,24 @@ cd "$WORK"
 OWNER=0
 GROUP=0
 
-# 判断路由器上的 tar 支持什么压缩
-if tar --help 2>&1 | grep -q "\-J"; then
-    USE_XZ=true
-    echo "  用 xz 压缩"
-else
-    USE_XZ=false
-    echo "  用 gz 压缩 (路由器 tar 不支持 xz)"
-fi
+# ⚠️ 关键: OpenWrt 官方 ipkg-build 用的是「gzip 外层 + tar 容器」,
+# 不是 ar! 以前用 ar rcs 打的包装不上(iStoreOS opkg 不认), 已按官方修正。
+# 官方依据: SDK/scripts/ipkg-build 第195行:
+#   tar -cf - ./debian-binary ./data.tar.gz ./control.tar.gz | gzip -n - > 包.ipk
 
-# control.tar
-if [ "$USE_XZ" = true ]; then
-    tar --owner=$OWNER --group=$GROUP --mtime=@0 -cJf control.tar.xz -C "$WORK/pkg/DEBIAN" control conffiles postinst prerm
-else
-    tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf control.tar.gz -C "$WORK/pkg/DEBIAN" control conffiles postinst prerm
-fi
+# data.tar.gz
+tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf data.tar.gz -C "$WORK/pkg" usr etc
 
-# data.tar
-if [ "$USE_XZ" = true ]; then
-    tar --owner=$OWNER --group=$GROUP --mtime=@0 -cJf data.tar.xz -C "$WORK/pkg" usr etc
-else
-    tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf data.tar.gz -C "$WORK/pkg" usr etc
-fi
+# control.tar.gz (conffiles/postinst/prerm 已在 DEBIAN 目录)
+tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf control.tar.gz -C "$WORK/pkg/DEBIAN" control conffiles postinst prerm
 
 # debian-binary
 printf '2.0\n' > debian-binary
 
-# ar 打包
+# 官方格式打包: tar 容器 + gzip 外层 (顺序: debian-binary, data.tar.gz, control.tar.gz)
 OUT_IPK="/tmp/${PKG_NAME}_${PKG_VER}_all.ipk"
 rm -f "$OUT_IPK"
-
-if [ "$USE_XZ" = true ]; then
-    ar rcs "$OUT_IPK" debian-binary control.tar.xz data.tar.xz
-else
-    ar rcs "$OUT_IPK" debian-binary control.tar.gz data.tar.gz
-fi
+tar --format=gnu --sort=name -cf - --mtime=@0 ./debian-binary ./data.tar.gz ./control.tar.gz | gzip -n - > "$OUT_IPK"
 
 echo "  ✅ $OUT_IPK"
 ls -lh "$OUT_IPK"
@@ -161,7 +144,7 @@ ls -lh "$OUT_IPK"
 # ===== 6. 验证 =====
 echo ""
 echo "🔍 验证..."
-ar t "$OUT_IPK"
+file "$OUT_IPK"; echo "包内成员:"; gzip -dc "$OUT_IPK" | tar -tf -
 echo ""
 
 # ===== 7. 可选: 直接安装 =====
