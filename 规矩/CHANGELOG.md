@@ -2,6 +2,12 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### 修复导入时"后端服务无响应"（2026-12-11 13:42）
+- 🐛 LuCI 代理 `curl --max-time 10` 太短，批量导入写盘易超时；后端 HTTPServer 单线程，一个慢请求堵死全部，重启也没用。
+- 🔧 代理 POST 超时 10→60 秒、GET 10→30 秒；错误信息带 logread/ps 诊断命令。
+- 🔧 后端 `SafeHTTPServer` 改 `ThreadingMixIn` + `daemon_threads`，每请求独立线程，保留 server_bind 绕 idna。
+- ✅ 本地并发 5 请求全 200；重打 IPK 包内校验通过。
+
 ### 支持 kn.json 配置格式（2026-12-11 13:39）
 - 🐛 kn.json 顶层是 `settings.sources`(56) + `settings.premiumSources`(32)，地址字段 `baseUrl`，旧解析器只认 `api_site`/`sites`+`api`，误报"格式不对"。
 - 🔧 新增 settings 分支：`baseUrl`→`api`，premium/adult 组打 `is_adult` 标记（导入全收、搜索时过滤）。

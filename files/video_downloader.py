@@ -1696,13 +1696,21 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         print(f"[{time.strftime('%H:%M:%S')}] {args[0][:100]}")
 
-class SafeHTTPServer(HTTPServer):
-    """覆盖 server_bind, 跳过标准 HTTPServer 里的 socket.getfqdn() 调用.
+class SafeHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    """多线程 HTTP 服务 + 覆盖 server_bind 绕开 idna.
 
-    OpenWrt python3-light 把 encodings/idna 拆到 python3-codecs 包, 未装时
-    socket.getfqdn() 会抛 LookupError: unknown encoding: idna, 导致 HTTPServer
-    启动即崩. server_name 只用于 Server 响应头和日志, 直接用 host 不影响任何功能.
+    1) ThreadingMixIn: 每个请求独立线程。单线程 HTTPServer 下, 任意一个慢请求
+       (批量导入/搜索卡住)会把整个后端堵死, 后续所有请求无响应 -> LuCI 代理
+       curl 超时报"后端服务无响应", 重启也没用(下次导入又堵)。多线程根治。
+       daemon_threads=True: 主进程退出时不等待残留请求线程。
+    2) server_bind 跳过标准 HTTPServer 里的 socket.getfqdn() 调用:
+       OpenWrt python3-light 把 encodings/idna 拆到 python3-codecs 包, 未装时
+       getfqdn 抛 LookupError: unknown encoding: idna, HTTPServer 启动即崩。
+       server_name 只用于 Server 头/日志, 直接用 host 不影响功能。
     """
+    daemon_threads = True
+    allow_reuse_address = True
+
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name = self.server_address[0] or 'localhost'

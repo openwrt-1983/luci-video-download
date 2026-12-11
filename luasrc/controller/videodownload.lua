@@ -57,17 +57,19 @@ function api_handler()
 		local f = io.open(tmpfile, "w")
 		f:write(body)
 		f:close()
+		-- 导入/下载等 POST 可能较慢(批量导入几十个源要写盘), 超时给 60 秒, 别用 10 秒误判"无响应"
 		cmd = string.format(
-			'curl -s --max-time 10 -X POST -H "Content-Type: application/json" -d @%s "%s"; rm -f %s',
+			'curl -s --max-time 60 -X POST -H "Content-Type: application/json" -d @%s "%s"; rm -f %s',
 			tmpfile, url, tmpfile
 		)
 	else
-		cmd = string.format('curl -s --max-time 10 "%s"', url)
+		cmd = string.format('curl -s --max-time 30 "%s"', url)
 	end
-	
+
 	local result = util.exec(cmd)
 	if not result or result == "" then
-		result = '{"error":"后端服务无响应，请重启服务：/etc/init.d/videodownload restart"}'
+		-- curl 返回空: 后端没监听 / 处理超时 / 崩了。带上诊断命令, 别只说"重启"
+		result = '{"error":"后端无响应(连接失败或处理超时)。请先看日志: logread | grep video_downloader；再查进程: ps | grep video_downloader"}'
 	end
 	http.prepare_content("application/json")
 	http.write(result)
