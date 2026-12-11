@@ -424,6 +424,7 @@
           <select class="vd-select" id="vd-cfg-ffthreads">
             <option value="1">1 (省电)</option>
             <option value="2">2 (推荐)</option>
+            <option value="3">3</option>
             <option value="4">4 (高性能)</option>
           </select>
         </div>
@@ -1080,7 +1081,14 @@ async function vdLoadConfig(){
     // 强制显性 8899: 后端没返回有效数字端口时一律显示 8899, 不让框为空
     const pv = String(r.config.api_port || '');
     document.getElementById('vd-cfg-port').value = /^\d+$/.test(pv) ? pv : '8899';
-    const setSel = (id,val)=>{const s=document.getElementById(id);for(let o of s.options)if(o.value===val)o.selected=true;};
+    // 先清空所有 option 的选中, 再选中匹配值, 防止旧选中项残留导致显示错
+    const setSel = (id,val)=>{
+      const s=document.getElementById(id);
+      for(let o of s.options) o.selected=false;
+      for(let o of s.options) if(o.value===String(val)){o.selected=true;break;}
+      if(!s.value) s.value = s.options[0] ? s.options[0].value : '';
+    };
+    // 线程数: 后端值不存在时默认 2; 1/2/3/4 都能正确回选
     setSel('vd-cfg-ffthreads', r.config.ffmpeg_threads || '2');
     // 成人开关不读写配置: 设置页不再有该复选框
   }

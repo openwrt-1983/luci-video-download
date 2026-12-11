@@ -2,6 +2,12 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### FFmpeg 线程数菜单补 3 + 修复回选（2026-12-11 13:36）
+- 🐛 线程数下拉只有 1/2/4 没有 3；且 `setSel()` 只置匹配项 selected、不清空旧选中，后端存了 3 时界面回选失败，看起来像"没存进配置"。
+- 🔧 菜单补 `<option value="3">3</option>`（1/2/3/4 全）；`setSel()` 改为先清空所有 option 再按字符串精确选中。
+- 🔍 实测写端正常：`ffmpeg_threads=3` 会 `uci set videodownload.main.ffmpeg_threads=3` + commit；配置文件本就有 8899 和线程数。
+- ✅ 重打 IPK，包内校验菜单/回选/保存链路/配置文件齐全。
+
 ### API 端口框显性显示 8899（2026-12-11 13:34）
 - 🐛 HTML 里虽有 `value="8899"`，但 `vdLoadConfig()` 用后端返回值覆盖、浏览器也可能恢复空值，导致框里看不到数字。
 - 🔧 三重保险：HTML 写死 value+placeholder；`vdLoadConfig()` 只在后端值是纯数字时采用否则 8899；页面初始化 IIFE 再兜底一次。
