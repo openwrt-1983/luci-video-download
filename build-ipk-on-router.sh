@@ -82,16 +82,37 @@ EOF
 # postinst
 cat > "$WORK/pkg/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
-# 镜像构建期(host)不执行, 只在真机安装时启动服务
+# 镜像构建期(host)不执行, 只在真机安装后执行
 [ -n "${IPKG_INSTROOT}" ] && exit 0
-[ ! -d /mnt/sdb1/downloads ] && mkdir -p /mnt/sdb1/downloads
-# 关键: LuCI 把 controller.lua/htm 编译缓存放 /tmp/luci-*cache。opkg 升级后
-# 不清缓存, uhttpd 继续跑旧 controller -> 改动看起来"没生效"(旧提示/旧超时)。
-# 官方做法(OpenWrt 论坛 jow/hnyman): 删 /tmp/luci-modulecache、indexcache、templatecache。
+LOG=/tmp/videodownload-install.log
+: > "$LOG"
+
+# 1) 下载目录
+mkdir -p /mnt/sdb1/downloads /tmp/videodownload
+
+# 2) 清 LuCI 服务端缓存(否则 uhttpd 跑旧 controller.lua, 改动不生效)
+#    官方做法: OpenWrt 论坛 jow/hnyman
 rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache
-/etc/init.d/uhttpd restart >/dev/null 2>&1
-/etc/init.d/videodownload enable 2>/dev/null
-/etc/init.d/videodownload restart >/dev/null 2>&1 || /etc/init.d/videodownload start 2>/dev/null
+
+# 3) uhttpd: 开机自启 + 立即重启(重新加载新 lua/htm)
+/etc/init.d/uhttpd enable  >>"$LOG" 2>&1
+/etc/init.d/uhttpd restart >>"$LOG" 2>&1
+
+# 4) videodownload: 开机自启 + 立即启动(全新安装/升级都强制启用)
+#    用 start 而非 restart: 全新安装时服务未运行, restart 在部分 procd 状态会失败
+killall video_downloader.py 2>/dev/null
+/etc/init.d/videodownload enable >>"$LOG" 2>&1
+/etc/init.d/videodownload start  >>"$LOG" 2>&1
+
+# 5) 自检: 1 秒后进程没起来就补一次 restart, 并记录结果
+sleep 1
+ps | grep -q '[v]ideo_downloader.py' || /etc/init.d/videodownload restart >>"$LOG" 2>&1
+if ps | grep -q '[v]ideo_downloader.py'; then
+  echo "OK: videodownload backend running" >> "$LOG"
+else
+  echo "FAIL: videodownload backend NOT running, check: logread | grep video_downloader" >> "$LOG"
+fi
+echo "postinst done $(date)" >> "$LOG"
 exit 0
 EOF
 chmod 755 "$WORK/pkg/DEBIAN/postinst"

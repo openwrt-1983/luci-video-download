@@ -2,6 +2,11 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### postinst 全新安装自动启用全部后台服务（2026-12-11 13:51）
+- 🔧 安装后脚本完善为：建下载目录 → 清 LuCI 缓存 → uhttpd `enable`+`restart` → videodownload `enable`+`start`（全新安装用 start 更稳）→ sleep 1 自检进程、没起来补启一次。
+- 📝 全过程写入 `/tmp/videodownload-install.log`，装完可直接 `cat` 看后端是否成功启动。
+- ✅ IPK 包内 postinst 8 项校验全过。
+
 ### 根治 LuCI 缓存导致改动不生效（2026-12-11 13:47）
 - 🐛 装了新包仍显示旧提示文案；根因是 LuCI 的 `/tmp/luci-modulecache`、`/tmp/luci-templatecache`、`/tmp/luci-indexcache` 缓存未清，uhttpd 一直跑旧 controller.lua，服务端代理代码改了几次都没真正生效。
 - 🔧 IPK `postinst` 增加：删除三处 LuCI 缓存 + 重启 uhttpd + 重启 videodownload 后端，保证升级后加载新代码。
