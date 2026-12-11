@@ -20,7 +20,7 @@ echo ""
 echo "📦 装依赖 (opkg + tar + xz)..."
 opkg update 2>/dev/null || true
 opkg install tar xz 2>/dev/null || true
-opkg install python3-light python3-uuid python3-json python3-urllib ffmpeg luci-base 2>&1 | tail -2
+opkg install python3-light python3-uuid python3-urllib ffmpeg luci-base 2>&1 | tail -2
 echo "  ✅"
 
 # ===== 2. 下载源码 =====
@@ -69,7 +69,7 @@ Priority: optional
 Architecture: all
 Maintainer: openwrt-1983
 Installed-Size: $installed_kb
-Depends: python3-light, python3-uuid, python3-json, python3-urllib, ffmpeg, luci-base
+Depends: python3-light, python3-uuid, python3-urllib, ffmpeg, luci-base
 Source: https://github.com/openwrt-1983/luci-video-download
 Description: OpenWrt Video Downloader
  Multi-source video downloader with LUCI web interface.

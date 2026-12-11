@@ -13,7 +13,7 @@ echo ""
 # ===== 1. 装依赖 =====
 echo "📦 装依赖..."
 opkg update 2>/dev/null || true
-opkg install python3-light python3-uuid python3-json python3-urllib ffmpeg luci-base 2>&1 | tail -3
+opkg install python3-light python3-uuid python3-urllib ffmpeg luci-base 2>&1 | tail -3
 
 if ! command -v python3 || ! command -v ffmpeg; then
     echo "❌ 依赖没装全"

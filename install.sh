@@ -1,7 +1,7 @@
 #!/bin/sh
 # =============================================
 # OpenWrt Video Downloader v3.2 - 安装脚本
-# 依赖: python3-light + python3-uuid + python3-json + python3-urllib + ffmpeg (均为必须)
+# 依赖: python3-light + python3-uuid + python3-urllib + ffmpeg (均为必须)
 # 直链下载: Python
 # m3u8下载: FFmpeg (自动解密+下载分片+合并+封装MP4)
 # =============================================
@@ -21,8 +21,8 @@ if command -v opkg &>/dev/null; then
 	opkg update 2>/dev/null || true
 	
 	# ===== 必须 1: python3 =====
-	echo "  🔴 [必须] python3-light python3-uuid python3-json python3-urllib ..."
-	if ! opkg install python3-light python3-uuid python3-json python3-urllib 2>/dev/null; then
+	echo "  🔴 [必须] python3-light python3-uuid python3-urllib ..."
+	if ! opkg install python3-light python3-uuid python3-urllib 2>/dev/null; then
 		echo "     ❌ python3 安装失败！必须要有"
 		exit 1
 	fi
@@ -92,7 +92,7 @@ echo "=========================================="
 echo ""
 echo "📚 依赖 (全部必须):"
 echo ""
-echo "  🔴 python3-light + python3-uuid + python3-json + python3-urllib"
+echo "  🔴 python3-light + python3-uuid + python3-urllib"
 echo "  🔴 ffmpeg (自动下载+解密+合并+封装MP4)"
 echo "  🟢 直链(mp4/mkv): Python 直接下, 无需 ffmpeg"
 echo ""
