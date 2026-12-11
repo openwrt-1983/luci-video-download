@@ -410,6 +410,90 @@ def add_sources_bulk(sources_list):
     save_sources(sources)
     return added, skipped
 
+def import_config_content(content):
+    """解析上传的配置文件内容(任意后缀名, 按文本读)。
+    支持: api_site 字典(用户 config.json 那种) / sites 数组 / 单条 API。
+    格式不对(非JSON)明确报错; 跳过成人源、爬虫源(type=3)、不可搜索、重复。
+    """
+    if not content or not content.strip():
+        return {"success": False, "error": "文件内容为空"}
+    # 清理注释(只匹配行首 //, 不误伤 https://)
+    clean = re.sub(r'(?m)^\s*//[^\n]*$', '', content)
+    clean = re.sub(r'/\*.*?\*/', '', clean, flags=re.DOTALL)
+    try:
+        j = json.loads(clean)
+    except Exception as e:
+        return {"success": False, "error": "格式不对：不是有效的 JSON（%s）" % str(e)[:70]}
+
+    entries = []
+    if isinstance(j, dict):
+        if isinstance(j.get('api_site'), dict):
+            entries = [v for v in j['api_site'].values() if isinstance(v, dict)]
+        elif isinstance(j.get('sites'), list):
+            entries = [v for v in j['sites'] if isinstance(v, dict)]
+        elif j.get('api'):
+            entries = [j]
+    elif isinstance(j, list):
+        entries = [v for v in j if isinstance(v, dict)]
+
+    if not entries:
+        return {"success": False, "error": "JSON 格式正确，但没找到源列表（需要 api_site 字典或 sites 数组）"}
+
+    added = []
+    skipped = []
+    sources = load_sources()
+    for site in entries:
+        name = str(site.get('name', '')).strip()
+        api  = str(site.get('api', '')).strip()
+        if not name or not api:
+            skipped.append("缺 name/api")
+            continue
+        # 成人源跳过(用户配置里这类很多, 之前已明确不导入)
+        if site.get('is_adult') is True or '🔞' in name:
+            skipped.append(name + ": 成人源跳过")
+            continue
+        if str(site.get('type', 0)) == '3':
+            skipped.append(name + ": type=3 爬虫源跳过")
+            continue
+        if str(site.get('searchable', 1)) in ('0', 'false', 'False'):
+            skipped.append(name + ": 不可搜索")
+            continue
+        # 推断搜索/详情接口(与 import_subscription 一致)
+        if 'ac=' in api:
+            su = api.replace('ac=detail', 'ac=list') if 'ac=detail' in api else api
+            du = api.replace('ac=list', 'ac=detail') if 'ac=list' in api else api
+        elif 'wd=' in api or 'keyword' in api.lower() or '{keyword}' in api:
+            su = api
+            du = api.replace('{keyword}', '').replace('wd=', 'ids=').replace('keyword=', 'ids=')
+        else:
+            sep = '&' if '?' in api else '?'
+            su = f"{api}{sep}ac=list&wd={{keyword}}"
+            du = f"{api}{sep}ac=detail&ids={{id}}"
+        if any(x.get('search_url') == su or x.get('name') == name for x in sources + added):
+            skipped.append(name + ": 已存在")
+            continue
+        if len(sources) + len(added) >= 99:
+            skipped.append(name + ": 达99个上限")
+            break
+        added.append({
+            "id": "src_" + str(uuid.uuid4())[:8],
+            "name": name,
+            "enabled": True,
+            "search_url": su,
+            "detail_url": du,
+            "timeout": 10,
+        })
+    sources.extend(added)
+    save_sources(sources)
+    adult_n = sum(1 for s in skipped if '成人源' in s)
+    return {
+        "success": True,
+        "imported": len(added),
+        "skipped_count": len(skipped),
+        "skipped": skipped[:20],
+        "message": "导入完成：新增 %d 个源，跳过 %d 个（其中成人源 %d 个）" % (len(added), len(skipped), adult_n),
+    }
+
 # ============= 配置管理 =============
 def read_config():
     global config
@@ -1406,6 +1490,10 @@ class Handler(BaseHTTPRequestHandler):
             sources_list = data.get('sources', [])
             added, skipped = add_sources_bulk(sources_list)
             return {"success": True, "added": len(added), "skipped": skipped}
+
+        elif path == '/api/sources/upload-file':
+            """上传配置文件(任意后缀名)解析导入: 格式不对明确报错, 对则解析"""
+            return import_config_content(data.get('content', ''))
         
         # === 下载 ===
         elif path == '/api/download':

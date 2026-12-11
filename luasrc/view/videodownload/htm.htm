@@ -286,6 +286,18 @@
     </div>
 
     <div class="vd-panel">
+      <h3>📁 上传配置文件导入 <span style="font-size:12px;color:#6b7280;font-weight:normal;">任意后缀名 · 自动识别格式</span></h3>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input type="file" id="vd-upload-file" style="font-size:12px;max-width:260px;">
+        <button class="vd-btn vd-btn-primary" onclick="vdUploadConfig()">📥 上传并解析</button>
+      </div>
+      <div style="margin-top:8px;font-size:12px;color:#9ca3af;">
+        💡 选一个配置文件（.json/.txt/任意后缀都行），点上传。格式对就解析导入，格式不对会提示。自动跳过成人源和爬虫源。
+      </div>
+      <div id="vd-upload-result" style="margin-top:12px;"></div>
+    </div>
+
+    <div class="vd-panel">
       <h3>📚 已添加的源 <span style="font-size:12px;color:#6b7280;font-weight:normal;" id="vd-sources-count">(0 / 99)</span></h3>
       <div id="vd-sources-list">
         <div class="vd-empty"><div class="vd-empty-icon">📡</div>加载中...</div>
@@ -594,6 +606,41 @@ function vdAddResult(msg, ok){
   el.style.background = ok ? '#ecfdf5' : '#fef2f2';
   el.style.color = ok ? '#065f46' : '#991b1b';
   el.textContent = (ok?'✅ ':'❌ ') + msg;
+}
+function vdUploadResult(msg, ok){
+  const el = document.getElementById('vd-upload-result');
+  if(!el) return;
+  el.style.padding = '10px 12px';
+  el.style.borderRadius = '8px';
+  el.style.fontSize = '12px';
+  el.style.background = ok ? '#ecfdf5' : '#fef2f2';
+  el.style.color = ok ? '#065f46' : '#991b1b';
+  el.textContent = (ok?'✅ ':'❌ ') + msg;
+}
+async function vdUploadConfig(){
+  const inp = document.getElementById('vd-upload-file');
+  if(!inp.files || !inp.files[0]){ vdUploadResult('请先选择一个文件', false); return; }
+  const file = inp.files[0];
+  vdUploadResult('正在读取 ' + file.name + ' ...', true);
+  let text;
+  try{
+    text = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = e => resolve(e.target.result);
+      fr.onerror = () => reject(new Error('文件读取失败'));
+      fr.readAsText(file, 'UTF-8');
+    });
+  }catch(e){ vdUploadResult('文件读取失败: ' + e.message, false); return; }
+  const r = await vdApi('POST', '/api/sources/upload-file', {content: text});
+  if(r.success){
+    const extra = (r.skipped && r.skipped.length)
+      ? '｜跳过原因(前3): ' + r.skipped.slice(0,3).join('；') : '';
+    vdUploadResult((r.message || ('新增 ' + r.imported + ' 个')) + extra, true);
+    inp.value = '';
+    vdLoadSources(); vdCheckSystem();
+  }else{
+    vdUploadResult(r.error || '解析失败', false);
+  }
 }
 async function vdAddSource(){
   const url = document.getElementById('vd-src-url').value.trim();
