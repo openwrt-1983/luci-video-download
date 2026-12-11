@@ -36,6 +36,13 @@ DEFAULT_DOWNLOAD_PATH = "/mnt/sdb1/downloads"
 
 # ============= 全局 =============
 config = {}
+TASK_PROCS = {}          # task_id ->subprocess.Popen, 用于真正取消 ffmpeg 进程
+TASK_PROCS_LOCK = threading.Lock()
+
+def is_cancelled(task_id):
+    """任务是否已被用户取消 (python 下载循环里轮询用)"""
+    t = get_task_by_id(task_id)
+    return (not t) or t.get('status') == 'cancelled'
 
 # ============= 目录 & 存储 =============
 def ensure_state_dir():
@@ -695,7 +702,9 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id):
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log_file,
                                 bufsize=1, universal_newlines=True)
-        
+        with TASK_PROCS_LOCK:
+            TASK_PROCS[task_id] = proc   # 记录 PID, 供 cancel_task 真正终止
+
         # 累积一个 progress 块 (ffmpeg 每 N 秒输出一批 key=value)
         block = {}
         
@@ -751,7 +760,19 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id):
         
         proc.wait()
         log_file.close()
-        
+        with TASK_PROCS_LOCK:
+            TASK_PROCS.pop(task_id, None)   # 进程已结束, 注销
+
+        # 用户已取消: 不覆盖成 completed/failed, 清掉半成品退出
+        if is_cancelled(task_id):
+            try:
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+            except Exception:
+                pass
+            print(f"[FFmpeg 🛑] 已取消: {task_id}")
+            return
+
         elapsed = time.time() - start_time
         
         if proc.returncode == 0 and os.path.exists(output_path):
@@ -853,6 +874,14 @@ def download_hls_python(m3u8_url, output_path, task_id):
     try:
         with open(safe_path, 'wb') as out:
             for i, seg_url in enumerate(segments):
+                if is_cancelled(task_id):   # 用户取消 → 停下载
+                    out.close()
+                    try:
+                        os.remove(safe_path)
+                    except Exception:
+                        pass
+                    print(f"[Python HLS 🛑] 已取消: {task_id}")
+                    return
                 try:
                     data = http_get(seg_url, timeout=30)
                     if data:
@@ -903,6 +932,14 @@ def download_file_python(url, output_path, task_id):
             
             with open(output_path, 'wb') as f:
                 while True:
+                    if is_cancelled(task_id):   # 用户取消 → 停下载
+                        f.close()
+                        try:
+                            os.remove(output_path)
+                        except Exception:
+                            pass
+                        print(f"[Python 🛑] 已取消: {task_id}")
+                        return
                     chunk = resp.read(65536)  # 64KB
                     if not chunk:
                         break
@@ -943,18 +980,30 @@ def start_download(url, name, download_dir=None, engine='auto'):
     safe_nm = safe_filename(name or url.split('/')[-1][:40])
     
     is_m3u8 = is_m3u8_url(url)
-    
-    # 决定用什么引擎
-    if is_m3u8:
+
+    # 决定用什么引擎 —— engine 参数现在真正生效:
+    #   auto   : m3u8→ffmpeg, 直链→python
+    #   ffmpeg : 强制 ffmpeg (m3u8 解密封装 MP4)
+    #   python : 强制 python (m3u8 走分片合并成 ts, 加密的会提示装 ffmpeg)
+    if engine == 'ffmpeg':
         if not check_ffmpeg():
-            return None, "❌ FFmpeg 未安装！必须安装才能处理 m3u8/HLS\n请执行: opkg update && opkg install ffmpeg"
+            return None, "❌ 你选择了 FFmpeg 引擎但未安装！\n请执行: opkg update && opkg install ffmpeg"
         engine_used = 'ffmpeg'
-    else:
-        engine_used = 'python'  # 直链统一 Python 下载（不需要 ffmpeg）
-    
+    elif engine == 'python':
+        engine_used = 'python'
+    else:  # auto
+        if is_m3u8:
+            if not check_ffmpeg():
+                return None, "❌ FFmpeg 未安装！m3u8/HLS 需要它解密合并\n请执行: opkg update && opkg install ffmpeg\n(也可以在引擎里选 Python，但未加密才会成功)"
+            engine_used = 'ffmpeg'
+        else:
+            engine_used = 'python'
+
     # 输出文件名
-    if is_m3u8:
+    if is_m3u8 and engine_used == 'ffmpeg':
         output_ext = ".mp4"
+    elif is_m3u8 and engine_used == 'python':
+        output_ext = ".ts"
     else:
         parsed = urlparse(url)
         ext = os.path.splitext(parsed.path)[1]
@@ -990,6 +1039,8 @@ def start_download(url, name, download_dir=None, engine='auto'):
     def run():
         if engine_used == 'ffmpeg':
             download_with_ffmpeg(url, output_path, task_id)
+        elif is_m3u8:
+            download_hls_python(url, output_path, task_id)
         else:
             download_file_python(url, output_path, task_id)
     
@@ -1001,8 +1052,26 @@ def cancel_task(task_id):
     task = get_task_by_id(task_id)
     if not task:
         return False
-    # Python/FFmpeg 下载无法中断进程, 标记取消即可
-    update_task(task_id, status='cancelled')
+    # 先标记取消 (python 下载循环会轮询该状态自行停止)
+    update_task(task_id, status='cancelled',
+                last_update=time.strftime('%H:%M:%S'))
+    # 真正终止 ffmpeg 子进程 (不只是改状态)
+    killed = False
+    with TASK_PROCS_LOCK:
+        proc = TASK_PROCS.get(task_id)
+    if proc and proc.poll() is None:
+        try:
+            proc.terminate()          # 先 SIGTERM
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()           # 3 秒不退则 SIGKILL
+            killed = True
+        except Exception:
+            pass
+    with TASK_PROCS_LOCK:
+        TASK_PROCS.pop(task_id, None)
+    print(f"[🛑 取消] {task_id} " + ("ffmpeg进程已终止" if killed else "python下载将自行停止"))
     return True
 
 def get_task_by_id(task_id):
