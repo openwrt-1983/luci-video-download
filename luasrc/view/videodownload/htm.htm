@@ -85,6 +85,8 @@
 .vd-wrap .vd-select:focus,
 .vd-wrap .vd-textarea:focus { outline: none; border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,0.12); }
 .vd-wrap .vd-textarea { font-family: monospace; font-size: 12px; resize: vertical; }
+/* 下拉框明确高度/行高, 防止 LuCI 全局样式把中文选项文字压扁或截断 */
+.vd-wrap .vd-select { min-height: 42px; line-height: 20px; white-space: nowrap; }
 
 /* ========== 表格 ========== */
 .vd-wrap .vd-table { width: 100%; border-collapse: collapse; }
@@ -390,7 +392,7 @@
           <label>🔌 API 端口 <span style="font-size:11px;font-weight:400;opacity:.75;">(默认 8899，一般不用改)</span></label>
           <input type="number" class="vd-input" id="vd-cfg-port" value="<%=api_port%>" placeholder="8899">
         </div>
-        <div class="vd-form-item">
+        <div class="vd-form-item" style="grid-column:1/-1;">
           <label>🎞️ FFmpeg 线程数（m3u8下载）</label>
           <select class="vd-select" id="vd-cfg-ffthreads">
             <option value="1">1 (省电)</option>
