@@ -288,12 +288,13 @@
     <div class="vd-panel">
       <h3>📁 上传配置文件导入 <span style="font-size:12px;color:#6b7280;font-weight:normal;">任意后缀名 · 一次最多99个文件</span></h3>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <input type="file" id="vd-upload-file" multiple style="font-size:12px;max-width:260px;">
-        <input type="text" id="vd-upload-prefix" style="font-size:12px;width:120px;" placeholder="名称前缀(选填)">
+        <input type="file" id="vd-upload-file" multiple style="font-size:12px;max-width:260px;" onchange="vdOnUploadFilePicked()">
+        <span id="vd-prefix-hint" style="font-size:12px;color:#6b7280;"></span>
+        <input type="text" id="vd-upload-prefix" style="font-size:12px;width:150px;" placeholder="留空=用文件名前缀">
         <button class="vd-btn vd-btn-primary" onclick="vdUploadConfig()">📥 上传并解析</button>
       </div>
       <div style="margin-top:8px;font-size:12px;color:#9ca3af;">
-        💡 可一次选多个文件（.json/.txt/任意后缀都行，最多99个），点上传后逐个解析导入。格式对就导入、格式不对会单独提示是哪个文件。填了名称前缀，导入的源名前会自动加上。成人源会完整导入（是否搜索由搜索页的开关决定），只跳过爬虫源、不可搜索和重复源。
+        💡 可一次选多个文件（.json/.txt/任意后缀都行，最多99个），点上传后逐个解析导入。格式对就导入、格式不对会单独提示是哪个文件。<b>名称前缀默认用各文件自己的文件名（不含后缀），不用填；想统一改才在框里填。</b>成人源会完整导入（是否搜索由搜索页的开关决定），只跳过爬虫源、不可搜索和重复源。
       </div>
       <div id="vd-upload-result" style="margin-top:12px;"></div>
     </div>
@@ -625,6 +626,18 @@ function vdUploadResult(msg, ok){
   el.style.color = ok ? '#065f46' : '#991b1b';
   el.textContent = (ok?'✅ ':'❌ ') + msg;
 }
+// 选文件后: 显示将作为默认前缀的文件名, 前缀框仍留空=每个文件各用自己的文件名
+function vdOnUploadFilePicked(){
+  const inp = document.getElementById('vd-upload-file');
+  const fs = Array.from(inp.files || []);
+  const hint = document.getElementById('vd-prefix-hint');
+  if(!hint) return;
+  if(fs.length === 0){ hint.textContent = ''; return; }
+  const names = fs.map(f => String(f.name).replace(/\.[^.]+$/, ''));
+  hint.textContent = fs.length === 1
+    ? '（默认前缀：' + names[0] + '）'
+    : '（默认各用文件名前缀，共 ' + fs.length + ' 个）';
+}
 async function vdUploadConfig(){
   const inp = document.getElementById('vd-upload-file');
   const fileList = Array.from(inp.files || []);
@@ -646,6 +659,7 @@ async function vdUploadConfig(){
   const prefix = document.getElementById('vd-upload-prefix').value.trim();
   vdUploadResult('正在解析导入...', true);
   // 导入阶段不传成人开关: 所有源完整导入, 是否搜索成人源由搜索页复选框决定
+  // name_prefix 留空时, 后端按每个文件自己的文件名(去后缀)作前缀; 填了则统一覆盖
   const r = await vdApi('POST', '/api/sources/upload-files', {files: files, name_prefix: prefix});
   if(r.success){
     let msg = (r.message || ('新增 ' + r.imported + ' 个源'));

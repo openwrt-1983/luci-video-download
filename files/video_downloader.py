@@ -1608,10 +1608,15 @@ class Handler(BaseHTTPRequestHandler):
                 return {"success": False, "error": f"一次最多上传 {MAX_UPLOAD_FILES} 个文件"}
             results = []
             total_imported = 0
+            global_prefix = data.get('name_prefix')
             for f in files:
                 fname = str(f.get('name', '未命名'))[:60]
                 content = f.get('content', '')
-                r = import_config_content(content, name_prefix=data.get('name_prefix'))
+                # 前缀: 用户填了就用统一的; 留空则用该文件自己的文件名(去后缀)
+                prefix = global_prefix
+                if not prefix:
+                    prefix = os.path.splitext(fname)[0]   # config.json -> config
+                r = import_config_content(content, name_prefix=prefix)
                 if r.get('success'):
                     n = r.get('imported', 0)
                     total_imported += n
@@ -1626,7 +1631,10 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == '/api/sources/upload-file':
             """上传单个配置文件(任意后缀名)解析导入: 格式不对明确报错, 对则解析"""
-            return import_config_content(data.get('content', ''), name_prefix=data.get('name_prefix'))
+            prefix = data.get('name_prefix')
+            if not prefix and data.get('name'):
+                prefix = os.path.splitext(str(data.get('name'))[:60])[0]
+            return import_config_content(data.get('content', ''), name_prefix=prefix)
         
         # === 下载 ===
         elif path == '/api/download':
