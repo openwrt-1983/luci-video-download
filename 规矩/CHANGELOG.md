@@ -2,6 +2,14 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### 成人开关语义纠正：导入全收、搜索才筛、开关不持久化（2026-12-11 13:30）
+- 🐛 上一版把"搜索时跳过成人源"误做成"导入时跳过成人源"，且开关写进 UCI 设置页。
+- 🔧 导入函数去掉 include_adult：成人源全部入库并打 is_adult 标记；`search_video()` 改为按请求参数过滤，
+  `/api/search` 从 query string 取 `include_adult`（默认 False）。
+- 🔧 复选框从设置页移到搜索页，默认不勾选、刷新即复位、不写配置文件；`vdResetAdultSwitch()` + pageshow
+  覆盖浏览器表单恢复；`save_config()` 清理旧版本写入的 UCI 残留。
+- ✅ 本地模拟导入（成人+普通）全收通过；按官方 gzip+tar 重打 IPK，包内 control/前后端代码校验通过。
+
 ### 根治后端第 3 次崩溃：启动 HTTPServer 缺 idna 编码（2026-12-11）
 - 🐛 uuid、concurrent.futures 修好后，横幅能完整打印（FFmpeg ✅ 正常），但启动仍在
   `HTTPServer(...)` 崩 `LookupError: unknown encoding: idna`

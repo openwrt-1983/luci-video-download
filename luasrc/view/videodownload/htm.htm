@@ -293,7 +293,7 @@
         <button class="vd-btn vd-btn-primary" onclick="vdUploadConfig()">📥 上传并解析</button>
       </div>
       <div style="margin-top:8px;font-size:12px;color:#9ca3af;">
-        💡 可一次选多个文件（.json/.txt/任意后缀都行，最多99个），点上传后逐个解析导入。格式对就导入、格式不对会单独提示是哪个文件。填了名称前缀，导入的源名前会自动加上。自动跳过成人源和爬虫源。
+        💡 可一次选多个文件（.json/.txt/任意后缀都行，最多99个），点上传后逐个解析导入。格式对就导入、格式不对会单独提示是哪个文件。填了名称前缀，导入的源名前会自动加上。成人源会完整导入（是否搜索由搜索页的开关决定），只跳过爬虫源、不可搜索和重复源。
       </div>
       <div id="vd-upload-result" style="margin-top:12px;"></div>
     </div>
@@ -309,9 +309,15 @@
   <!-- ============ 2. 搜索下载 ============ -->
   <div id="vd-tab-search" style="display:none;">
     <div class="vd-panel">
-      <div style="display:flex;gap:10px;margin-bottom:12px;">
+      <div style="display:flex;gap:10px;margin-bottom:10px;">
         <input type="text" class="vd-input" id="vd-search-kw" placeholder="搜索电影或电视剧，例如：流浪地球、狂飙..." onkeydown="if(event.key==='Enter')vdDoSearch()">
         <button class="vd-btn vd-btn-primary" onclick="vdDoSearch()">🔍 搜索</button>
+      </div>
+      <div style="margin-bottom:12px;">
+        <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:13px;color:#4b5563;">
+          <input type="checkbox" id="vd-search-adult" style="width:17px;height:17px;cursor:pointer;">
+          🔞 搜索成人内容 <span style="font-size:11px;color:#9ca3af;">（不勾选=跳过成人源，默认不勾选；仅本次搜索有效，不会保存）</span>
+        </label>
       </div>
       <div class="vd-form-item">
         <label style="margin-bottom:8px;">选择搜索的源（留空=全部启用的源）</label>
@@ -420,12 +426,6 @@
             <option value="2">2 (推荐)</option>
             <option value="4">4 (高性能)</option>
           </select>
-        </div>
-        <div class="vd-form-item" style="grid-column:1/-1;">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-            <input type="checkbox" id="vd-cfg-adult" style="width:17px;height:17px;cursor:pointer;">
-            🔞 包含成人内容 <span style="font-size:11px;font-weight:400;opacity:.75;">(勾选后搜索全部源；不勾选只搜普通源，默认不勾选)</span>
-          </label>
         </div>
       </div>
       <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
@@ -643,10 +643,9 @@ async function vdUploadConfig(){
     }catch(e){ files.push({name: f.name, content: ''}); }
   }
   const prefix = document.getElementById('vd-upload-prefix').value.trim();
-  const adultBox = document.getElementById('vd-cfg-adult');
-  const includeAdult = adultBox && adultBox.checked ? '1' : '0';
   vdUploadResult('正在解析导入...', true);
-  const r = await vdApi('POST', '/api/sources/upload-files', {files: files, name_prefix: prefix, include_adult: includeAdult});
+  // 导入阶段不传成人开关: 所有源完整导入, 是否搜索成人源由搜索页复选框决定
+  const r = await vdApi('POST', '/api/sources/upload-files', {files: files, name_prefix: prefix});
   if(r.success){
     let msg = (r.message || ('新增 ' + r.imported + ' 个源'));
     if(r.results){
@@ -849,17 +848,24 @@ function vdSetSrc(id, el){
   });
 }
 
+// 搜索页成人开关: 只影响当前这一次搜索, 不写配置文件, 刷新后强制不勾选
+function vdResetAdultSwitch(){
+  const box = document.getElementById('vd-search-adult');
+  if(box) box.checked = false;
+}
 async function vdDoSearch(){
   const kw = document.getElementById('vd-search-kw').value.trim();
   if(!kw){alert('请输入关键词');return;}
   const box = document.getElementById('vd-search-results');
   box.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">⏳</div>多源并发搜索中...</div>';
-  
+
   let url = '/api/search?keyword=' + encodeURIComponent(kw);
   if(vdSelectedSrcs && vdSelectedSrcs.length){
     url += '&sources=' + vdSelectedSrcs.join(',');
   }
-  
+  const adultBox = document.getElementById('vd-search-adult');
+  if(adultBox && adultBox.checked) url += '&include_adult=1';
+
   const r = await vdApi('GET', url);
   document.getElementById('vd-search-count').textContent = '(' + r.count + ' 条)';
   
@@ -1074,7 +1080,7 @@ async function vdLoadConfig(){
     document.getElementById('vd-cfg-port').value = r.config.api_port || '8899';
     const setSel = (id,val)=>{const s=document.getElementById(id);for(let o of s.options)if(o.value===val)o.selected=true;};
     setSel('vd-cfg-ffthreads', r.config.ffmpeg_threads || '2');
-    document.getElementById('vd-cfg-adult').checked = ['1','true','True'].includes(String(r.config.include_adult));
+    // 成人开关不读写配置: 设置页不再有该复选框
   }
 }
 
@@ -1083,7 +1089,6 @@ async function vdSaveConfig(){
     download_path: document.getElementById('vd-cfg-path').value.trim(),
     api_port: document.getElementById('vd-cfg-port').value.trim(),
     ffmpeg_threads: document.getElementById('vd-cfg-ffthreads').value,
-    include_adult: document.getElementById('vd-cfg-adult').checked ? '1' : '0',
   };
   if(!cfg.download_path){ alert('❌ 下载路径不能为空'); return; }
   if(!/^\d+$/.test(cfg.api_port)){ alert('❌ 端口必须是数字'); return; }
@@ -1172,6 +1177,9 @@ async function vdLoadSpeedMonitor(){
 }
 
 // ========== 初始化 ==========
+// 成人开关每次刷新都恢复不勾选; pageshow 同时覆盖浏览器 bfcache 恢复表单的情况
+vdResetAdultSwitch();
+window.addEventListener('pageshow', vdResetAdultSwitch);
 vdCheckSystem();
 setInterval(vdCheckSystem, 15000);
 setInterval(()=>{
