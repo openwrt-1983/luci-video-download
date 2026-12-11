@@ -517,16 +517,28 @@ def import_config_content(content, name_prefix=None):
     entries = []
     if isinstance(j, dict):
         if isinstance(j.get('api_site'), dict):
+            # 经典 config.json: api_site 字典, 每条 {name, api}
             entries = [v for v in j['api_site'].values() if isinstance(v, dict)]
         elif isinstance(j.get('sites'), list):
             entries = [v for v in j['sites'] if isinstance(v, dict)]
+        elif isinstance(j.get('settings'), dict):
+            # kn.json 这种 App 格式: settings.sources / settings.premiumSources, 地址字段叫 baseUrl
+            st = j['settings']
+            entries = [v for k in ('sources', 'premiumSources') for v in (st.get(k) or [])
+                       if isinstance(v, dict)]
+            for e in entries:
+                if not e.get('api') and e.get('baseUrl'):
+                    e['api'] = e['baseUrl']   # baseUrl 当 api 用
+                # premiumSources / 名字带🔞 都算成人, 打标记供搜索时过滤
+                if str(e.get('group', '')).lower() in ('premium', 'adult') or e.get('is_adult') is True:
+                    e['is_adult'] = True
         elif j.get('api'):
             entries = [j]
     elif isinstance(j, list):
         entries = [v for v in j if isinstance(v, dict)]
 
     if not entries:
-        return {"success": False, "error": "JSON 格式正确，但没找到源列表（需要 api_site 字典或 sites 数组）"}
+        return {"success": False, "error": "JSON 格式正确，但没找到源列表（需要 api_site 字典 / sites 数组 / settings.sources）"}
 
     added = []
     skipped = []
