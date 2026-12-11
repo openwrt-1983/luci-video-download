@@ -6,10 +6,20 @@
 |---|------|-----------|
 | **python3-light** | 后端服务本体 | 整个后端跑不起来 |
 | **python3-urllib** | HTTP 请求 (搜索/下载/导入订阅) | 所有网络功能挂掉 |
+| **python3-uuid** | `import uuid` (生成任务 ID) | **后端直接崩溃起不来** (v3.2.1 补) |
+| python3-json | `import json` (配置/API 解析) | 后端起不来 |
 | **ffmpeg** | m3u8/HLS 下载+解密+合并+合成MP4 | 下不了任何 m3u8 视频 |
 | **luci** | LUCI Web 界面 | 菜单可能不显示 |
 
 **合计 ≈ 10-12MB**（主要是 ffmpeg）
+
+> ⚠️ **v3.2.1 踩坑记录**：OpenWrt 把 Python 标准库拆成独立 ipk，`python3-light` **不含 uuid / json / urllib**。
+> 后端第 17 行 `import uuid` 在缺包时直接 `ModuleNotFoundError` 崩溃，procd 陷入 crash loop，
+> 8899 端口起不来，LuCI 顶部徽章因此永远显示"FFmpeg 未安装"（其实根本没读到检测结果）。
+> 排查命令：`/usr/bin/video_downloader.py 8899 127.0.0.1 2>&1` 看首行报错；
+> `logread | grep -i procd` 看 `crash loop N crashes`。
+> 修复：`opkg install python3-uuid python3-json python3-urllib`。
+> 官方依据：https://openwrt.org/packages/pkgdata/python3-uuid （uuid 是独立包，依赖 python3-light + libuuid1）
 
 ---
 

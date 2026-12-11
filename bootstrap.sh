@@ -19,8 +19,8 @@ echo ""
 echo "📦 安装依赖..."
 opkg update 2>/dev/null || true
 
-echo "  python3-light python3-urllib ..."
-opkg install python3-light python3-urllib 2>&1 | tail -2
+echo "  python3-light python3-uuid python3-json python3-urllib ..."
+opkg install python3-light python3-uuid python3-json python3-urllib 2>&1 | tail -2
 
 echo "  ffmpeg ..."
 opkg install ffmpeg 2>&1 | tail -2

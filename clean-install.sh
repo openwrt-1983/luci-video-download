@@ -13,7 +13,7 @@ rm -rf /tmp/luci-* /tmp/runtime-* /tmp/luci-modulecache
 
 echo "📦 安装依赖..."
 opkg update 2>/dev/null || true
-opkg install python3-light python3-urllib ffmpeg luci-base 2>/dev/null || true
+opkg install python3-light python3-uuid python3-json python3-urllib ffmpeg luci-base 2>/dev/null || true
 
 echo "⬇️ 下载 IPK..."
 wget -O /tmp/lvd.ipk "https://github.com/openwrt-1983/luci-video-download/releases/download/v3.2.0/luci-video-download_3.2.0-1_x86_64.ipk"

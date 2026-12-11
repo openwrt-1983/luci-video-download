@@ -1,6 +1,24 @@
 # 版本记录
 
-## v3.2.0 - 2026-12-08 (当前 Release)
+## v3.2.1 - 2026-12-11 (当前 Release)
+
+### 核心修复：后端崩溃导致"装了 ffmpeg 却显示未安装"
+- 🔴 **补 python3-uuid / python3-json 依赖**：OpenWrt 把标准库拆成独立 ipk，`python3-light` 不含 uuid。
+  后端 `import uuid` 直接 `ModuleNotFoundError` 崩溃 → procd crash loop → 8899 端口起不来 → 徽章永远显示"FFmpeg 未安装"。
+  根因与 ffmpeg / aria2 是否安装无关。
+- 📝 所有安装脚本 (install/clean-install/bootstrap/manual-install/build-ipk-on-router) 一并补上依赖
+- 📝 Makefile `DEPENDS` + `build-ipk-on-router.sh` 的 control `Depends` 补 python3-uuid / python3-json
+
+### 排障命令 (备忘)
+```
+logread | grep -i procd                          # 看 crash loop N crashes
+/usr/bin/video_downloader.py 8899 127.0.0.1 2>&1 # 前台看首行报错
+curl -s http://127.0.0.1:8899/api/system         # 验证 API 是否正常
+```
+
+---
+
+## v3.2.0 - 2026-12-08
 
 ### 核心改动
 - 🔴 **ffmpeg 设为必须**（不再降级到 Python 分片下载）

@@ -7,7 +7,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-video-download
-PKG_VERSION:=3.2.0
+PKG_VERSION:=3.2.1
 PKG_RELEASE:=1
 
 PKG_MAINTAINER:=openwrt-1983
@@ -20,7 +20,7 @@ define Package/luci-video-download
   CATEGORY:=LuCI
   SUBMENU:=Applications
   TITLE:=OpenWrt Video Downloader
-  DEPENDS:=+python3-light +python3-urllib +ffmpeg +luci-base
+  DEPENDS:=+python3-light +python3-urllib +python3-uuid +python3-json +ffmpeg +luci-base
 endef
 
 define Package/luci-video-download/description
