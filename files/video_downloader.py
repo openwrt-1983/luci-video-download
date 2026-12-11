@@ -152,6 +152,80 @@ def save_sources(sources):
 def get_enabled_sources():
     return [s for s in load_sources() if s.get('enabled', True)]
 
+def extract_subscription_links(html):
+    """从导航网页里提取订阅链接(盒子迷那种 copyLinkToClipboard 页面)。
+    只认 http(s) 链接, 去重, 最多 30 个, 避免无限递归/刷屏。
+    """
+    if not html or '<' not in html:
+        return []
+    links = []
+    # 盒子迷页面: copyLinkToClipboard('https://...')
+    for m in re.findall(r"copyLinkToClipboard\(\s*['\"](https?://[^'\"]+)['\"]\s*\)", html):
+        links.append(m)
+    # 通用: <a href="http..."> 里的链接
+    for m in re.findall(r'href\s*=\s*["\'](https?://[^"\']+)["\']', html):
+        links.append(m)
+    # 去重保序
+    seen, out = set(), []
+    for u in links:
+        u = u.strip()
+        if u and u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out[:30]
+
+def import_from_nav_page(links, name=None):
+    """逐个访问导航页提取的链接, 解析出能用的 type=1 源并批量导入。
+    返回汇总: 试了几个、新增几个、跳过原因。
+    """
+    candidates = []   # 可导入的源 dict
+    detail = []       # 每个链接的处理结果
+    for url in links:
+        d = http_get(url, timeout=12)
+        if not d:
+            detail.append("❌ 连不上: " + url[:50])
+            continue
+        c = re.sub(r'(?m)^\s*//[^\n]*$', '', d)
+        c = re.sub(r'/\*.*?\*/', '', c, flags=re.DOTALL)
+        try:
+            j = json.loads(c)
+        except Exception:
+            detail.append("⏭️ 非订阅(网页): " + url[:50])
+            continue
+        sites = []
+        if isinstance(j, dict):
+            if isinstance(j.get('sites'), list):
+                sites = j['sites']
+            elif isinstance(j.get('data'), dict) and isinstance(j['data'].get('sites'), list):
+                sites = j['data']['sites']
+        if not sites:
+            detail.append("⏭️ 无sites: " + url[:50])
+            continue
+        usable = 0
+        for s in sites:
+            if not isinstance(s, dict):
+                continue
+            nm = str(s.get('name', '')).strip()
+            api = str(s.get('api', '')).strip()
+            if not nm or not api:
+                continue
+            if str(s.get('type', 0)) == '3' or s.get('is_adult') is True or '🔞' in nm:
+                continue   # 爬虫/成人, 用不上
+            usable += 1
+            candidates.append({'name': nm, 'api': api, 'type': s.get('type', 1)})
+        detail.append("✅ %s: %d个源(可用%d)" % (url[:45], len(sites), usable))
+    if not candidates:
+        return {"success": False, "imported": 0,
+                "error": "导航页里找到 %d 个链接，但没有一个提供本项目可用的标准源（都是爬虫源/连不上/网页）。" % len(links),
+                "detail": detail}
+    # 复用统一导入逻辑(含去重/99上限/成人过滤)
+    payload = json.dumps({'sites': candidates}, ensure_ascii=False)
+    r = import_config_content(payload, name_prefix=name)
+    r['detail'] = detail
+    r['message'] = "导航页 %d 个链接 → 可用源 %d 个；%s" % (
+        len(links), len(candidates), r.get('message', ''))
+    return r
+
 def smart_add_source(raw, name=None):
     """
     智能添加: 用户只贴一个地址, 自动判断类型并推断接口。
@@ -176,8 +250,12 @@ def smart_add_source(raw, name=None):
     try:
         j = json.loads(clean)
     except Exception:
+        # 不是 JSON: 可能是"盒子迷"这类导航网页, 自动提取里面的真订阅地址再解析
+        nav = extract_subscription_links(data)
+        if nav:
+            return import_from_nav_page(nav, name=name)
         return {"success": False,
-                "error": "该地址返回的不是 JSON 接口（可能是网页）。需要返回 {\"list\":[...]} 的API地址，或TVBox订阅JSON地址"}
+                "error": "该地址返回的不是 JSON 接口（可能是网页），且没找到可解析的订阅链接。需要返回 {\"list\":[...]} 的API地址，或TVBox订阅JSON地址"}
 
     # 订阅配置: 有 sites 数组
     if isinstance(j, dict) and ('sites' in j or ('data' in j and isinstance(j['data'], dict) and 'sites' in j['data'])):
@@ -410,10 +488,11 @@ def add_sources_bulk(sources_list):
     save_sources(sources)
     return added, skipped
 
-def import_config_content(content):
+def import_config_content(content, name_prefix=None):
     """解析上传的配置文件内容(任意后缀名, 按文本读)。
     支持: api_site 字典(用户 config.json 那种) / sites 数组 / 单条 API。
     格式不对(非JSON)明确报错; 跳过成人源、爬虫源(type=3)、不可搜索、重复。
+    name_prefix: 可选名称前缀, 自定义导入源的显示名。最多99条。
     """
     if not content or not content.strip():
         return {"success": False, "error": "文件内容为空"}
@@ -445,6 +524,8 @@ def import_config_content(content):
     for site in entries:
         name = str(site.get('name', '')).strip()
         api  = str(site.get('api', '')).strip()
+        if name_prefix and name:
+            name = str(name_prefix).strip() + name   # 自定义名称前缀
         if not name or not api:
             skipped.append("缺 name/api")
             continue
@@ -563,7 +644,7 @@ def _ascii_url(url):
     """
     try:
         p = urlparse(url)
-        if not p.netloc or p.netloc.isascii():
+        if not p.netloc:
             return url
         host = p.netloc.split('@')[-1].split(':')[0]   # 去掉 userinfo/端口
         # 逐标签 punycode: 纯 ASCII 标签原样, 非 ASCII 标签加 xn-- 前缀
@@ -575,9 +656,10 @@ def _ascii_url(url):
                 labels.append('xn--' + lab.encode('punycode').decode('ascii'))
         ascii_host = '.'.join(labels)
         netloc = p.netloc.replace(host, ascii_host)
-        # 路径里的中文交给 urllib.parse 做百分号编码
+        # 路径和 query 里的中文都要百分号编码(纯ASCII域名的 query 也可能有中文, 如 &b=欧歌)
         path = urllib.parse.quote(p.path, safe='/%=?&:+,~#{}')
-        return urllib.parse.urlunparse((p.scheme, netloc, path, p.params, p.query, p.fragment))
+        query = urllib.parse.quote(p.query, safe='=%&:+,~#?/{}')
+        return urllib.parse.urlunparse((p.scheme, netloc, path, p.params, query, p.fragment))
     except Exception:
         return url
 
@@ -1493,7 +1575,7 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == '/api/sources/upload-file':
             """上传配置文件(任意后缀名)解析导入: 格式不对明确报错, 对则解析"""
-            return import_config_content(data.get('content', ''))
+            return import_config_content(data.get('content', ''), name_prefix=data.get('name_prefix'))
         
         # === 下载 ===
         elif path == '/api/download':

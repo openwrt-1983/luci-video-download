@@ -288,11 +288,12 @@
     <div class="vd-panel">
       <h3>📁 上传配置文件导入 <span style="font-size:12px;color:#6b7280;font-weight:normal;">任意后缀名 · 自动识别格式</span></h3>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <input type="file" id="vd-upload-file" style="font-size:12px;max-width:260px;">
+        <input type="file" id="vd-upload-file" style="font-size:12px;max-width:230px;">
+        <input type="text" id="vd-upload-prefix" style="font-size:12px;width:120px;" placeholder="名称前缀(选填)">
         <button class="vd-btn vd-btn-primary" onclick="vdUploadConfig()">📥 上传并解析</button>
       </div>
       <div style="margin-top:8px;font-size:12px;color:#9ca3af;">
-        💡 选一个配置文件（.json/.txt/任意后缀都行），点上传。格式对就解析导入，格式不对会提示。自动跳过成人源和爬虫源。
+        💡 选一个配置文件（.json/.txt/任意后缀都行），点上传。格式对就解析导入（最多99条），格式不对会提示。填了名称前缀，导入的源名前会自动加上。自动跳过成人源和爬虫源。
       </div>
       <div id="vd-upload-result" style="margin-top:12px;"></div>
     </div>
@@ -631,7 +632,8 @@ async function vdUploadConfig(){
       fr.readAsText(file, 'UTF-8');
     });
   }catch(e){ vdUploadResult('文件读取失败: ' + e.message, false); return; }
-  const r = await vdApi('POST', '/api/sources/upload-file', {content: text});
+  const prefix = document.getElementById('vd-upload-prefix').value.trim();
+  const r = await vdApi('POST', '/api/sources/upload-file', {content: text, name_prefix: prefix});
   if(r.success){
     const extra = (r.skipped && r.skipped.length)
       ? '｜跳过原因(前3): ' + r.skipped.slice(0,3).join('；') : '';
