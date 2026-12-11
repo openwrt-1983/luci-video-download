@@ -33,6 +33,8 @@ TASK_FILE = os.path.join(STATE_DIR, "tasks.json")
 LOG_DIR = os.path.join(STATE_DIR, "logs")
 SOURCES_FILE = "/etc/config/videodownload_sources.json"
 DEFAULT_DOWNLOAD_PATH = "/mnt/sdb1/downloads"
+MAX_UPLOAD_FILES = 99      # 一次最多上传 99 个配置文件 (阿龙明确要求: 99 是文件个数)
+MAX_SOURCES = 9999         # 源总数上限放宽 (不再卡 99, 否则多文件导入无意义)
 
 # ============= 全局 =============
 config = {}
@@ -284,8 +286,8 @@ def smart_add_source(raw, name=None):
 def add_source(name, search_url, detail_url=None):
     """添加新源"""
     sources = load_sources()
-    if len(sources) >= 99:
-        return None, "最多支持99个源"
+    if len(sources) >= MAX_SOURCES:
+        return None, f"最多支持{MAX_SOURCES}个源"
     
     src_id = f"src_{str(uuid.uuid4())[:8]}"
     new_src = {
@@ -425,8 +427,8 @@ def import_subscription(sub_url):
             continue
         
         # 添加源
-        if len(sources) >= 99:
-            skipped.append(f"🛑 {name}: 已达99个上限")
+        if len(sources) >= MAX_SOURCES:
+            skipped.append(f"🛑 {name}: 已达{MAX_SOURCES}个上限")
             break
         
         src_id = f"src_{str(uuid.uuid4())[:8]}"
@@ -459,8 +461,8 @@ def add_sources_bulk(sources_list):
     skipped = []
     
     for s in sources_list:
-        if len(sources) + len(added) >= 99:
-            skipped.append(f"已达99个上限")
+        if len(sources) + len(added) >= MAX_SOURCES:
+            skipped.append(f"已达{MAX_SOURCES}个上限")
             break
         
         name = s.get('name', '').strip()
@@ -553,8 +555,8 @@ def import_config_content(content, name_prefix=None):
         if any(x.get('search_url') == su or x.get('name') == name for x in sources + added):
             skipped.append(name + ": 已存在")
             continue
-        if len(sources) + len(added) >= 99:
-            skipped.append(name + ": 达99个上限")
+        if len(sources) + len(added) >= MAX_SOURCES:
+            skipped.append(name + f": 达{MAX_SOURCES}个上限")
             break
         added.append({
             "id": "src_" + str(uuid.uuid4())[:8],
@@ -1374,7 +1376,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_get(self, path, params):
         # === 源管理 ===
         if path == '/api/sources':
-            return {"sources": load_sources(), "max": 99}
+            return {"sources": load_sources(), "max": MAX_SOURCES}
         
         elif path == '/api/sources/test':
             src_id = params.get('id', [''])[0]
@@ -1573,8 +1575,33 @@ class Handler(BaseHTTPRequestHandler):
             added, skipped = add_sources_bulk(sources_list)
             return {"success": True, "added": len(added), "skipped": skipped}
 
+        elif path == '/api/sources/upload-files':
+            """批量上传多个配置文件(最多99个): 逐个解析, 汇总每个文件的结果"""
+            files = data.get('files', [])
+            if not isinstance(files, list) or not files:
+                return {"success": False, "error": "没有收到文件"}
+            if len(files) > MAX_UPLOAD_FILES:
+                return {"success": False, "error": f"一次最多上传 {MAX_UPLOAD_FILES} 个文件"}
+            results = []
+            total_imported = 0
+            for f in files:
+                fname = str(f.get('name', '未命名'))[:60]
+                content = f.get('content', '')
+                r = import_config_content(content, name_prefix=data.get('name_prefix'))
+                if r.get('success'):
+                    n = r.get('imported', 0)
+                    total_imported += n
+                    results.append({"name": fname, "ok": True, "imported": n,
+                                    "message": r.get('message', '')})
+                else:
+                    results.append({"name": fname, "ok": False, "imported": 0,
+                                    "error": r.get('error', '解析失败')})
+            return {"success": True, "imported": total_imported,
+                    "file_count": len(files), "results": results,
+                    "message": f"共处理 {len(files)} 个文件，新增 {total_imported} 个源"}
+
         elif path == '/api/sources/upload-file':
-            """上传配置文件(任意后缀名)解析导入: 格式不对明确报错, 对则解析"""
+            """上传单个配置文件(任意后缀名)解析导入: 格式不对明确报错, 对则解析"""
             return import_config_content(data.get('content', ''), name_prefix=data.get('name_prefix'))
         
         # === 下载 ===

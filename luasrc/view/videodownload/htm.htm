@@ -280,20 +280,20 @@
       </div>
       <div style="margin-top:12px;padding:12px;background:#eff6ff;border-radius:8px;font-size:12px;color:#1e40af;">
         💡 <b>会自动跳过：</b>type=3 的爬虫源（需要TVBox jar，OpenWrt跑不了）、searchable=0、无name/api、已存在的源<br>
-        ✅ <b>只导入：</b>type=1 或无type的标准 VOD JSON API 源（最多99个）
+        ✅ <b>只导入：</b>type=1 或无type的标准 VOD JSON API 源
       </div>
       <div id="vd-sub-result" style="margin-top:14px;"></div>
     </div>
 
     <div class="vd-panel">
-      <h3>📁 上传配置文件导入 <span style="font-size:12px;color:#6b7280;font-weight:normal;">任意后缀名 · 自动识别格式</span></h3>
+      <h3>📁 上传配置文件导入 <span style="font-size:12px;color:#6b7280;font-weight:normal;">任意后缀名 · 一次最多99个文件</span></h3>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <input type="file" id="vd-upload-file" style="font-size:12px;max-width:230px;">
+        <input type="file" id="vd-upload-file" multiple style="font-size:12px;max-width:260px;">
         <input type="text" id="vd-upload-prefix" style="font-size:12px;width:120px;" placeholder="名称前缀(选填)">
         <button class="vd-btn vd-btn-primary" onclick="vdUploadConfig()">📥 上传并解析</button>
       </div>
       <div style="margin-top:8px;font-size:12px;color:#9ca3af;">
-        💡 选一个配置文件（.json/.txt/任意后缀都行），点上传。格式对就解析导入（最多99条），格式不对会提示。填了名称前缀，导入的源名前会自动加上。自动跳过成人源和爬虫源。
+        💡 可一次选多个文件（.json/.txt/任意后缀都行，最多99个），点上传后逐个解析导入。格式对就导入、格式不对会单独提示是哪个文件。填了名称前缀，导入的源名前会自动加上。自动跳过成人源和爬虫源。
       </div>
       <div id="vd-upload-result" style="margin-top:12px;"></div>
     </div>
@@ -620,24 +620,32 @@ function vdUploadResult(msg, ok){
 }
 async function vdUploadConfig(){
   const inp = document.getElementById('vd-upload-file');
-  if(!inp.files || !inp.files[0]){ vdUploadResult('请先选择一个文件', false); return; }
-  const file = inp.files[0];
-  vdUploadResult('正在读取 ' + file.name + ' ...', true);
-  let text;
-  try{
-    text = await new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = e => resolve(e.target.result);
-      fr.onerror = () => reject(new Error('文件读取失败'));
-      fr.readAsText(file, 'UTF-8');
-    });
-  }catch(e){ vdUploadResult('文件读取失败: ' + e.message, false); return; }
+  const fileList = Array.from(inp.files || []);
+  if(fileList.length === 0){ vdUploadResult('请先选择文件（可多选）', false); return; }
+  if(fileList.length > 99){ vdUploadResult('一次最多选 99 个文件', false); return; }
+  vdUploadResult('正在读取 ' + fileList.length + ' 个文件...', true);
+  const files = [];
+  for(const f of fileList){
+    try{
+      const text = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = e => resolve(e.target.result);
+        fr.onerror = () => reject(new Error('读取失败'));
+        fr.readAsText(f, 'UTF-8');
+      });
+      files.push({name: f.name, content: text});
+    }catch(e){ files.push({name: f.name, content: ''}); }
+  }
   const prefix = document.getElementById('vd-upload-prefix').value.trim();
-  const r = await vdApi('POST', '/api/sources/upload-file', {content: text, name_prefix: prefix});
+  vdUploadResult('正在解析导入...', true);
+  const r = await vdApi('POST', '/api/sources/upload-files', {files: files, name_prefix: prefix});
   if(r.success){
-    const extra = (r.skipped && r.skipped.length)
-      ? '｜跳过原因(前3): ' + r.skipped.slice(0,3).join('；') : '';
-    vdUploadResult((r.message || ('新增 ' + r.imported + ' 个')) + extra, true);
+    let msg = (r.message || ('新增 ' + r.imported + ' 个源'));
+    if(r.results){
+      const bad = r.results.filter(x => !x.ok);
+      if(bad.length) msg += '｜格式不对: ' + bad.slice(0,3).map(x=>x.name).join('、');
+    }
+    vdUploadResult(msg, true);
     inp.value = '';
     vdLoadSources(); vdCheckSystem();
   }else{
@@ -651,7 +659,7 @@ async function vdAddSource(){
 
   // 极简模式: 只贴地址 → 智能添加
   if(url){
-    if(vdSources.length >= 99){vdAddResult('已达上限99个源', false);return;}
+    if(vdSources.length >= 9999){vdAddResult('已达上限9999个源', false);return;}
     vdAddResult('正在访问并识别地址...', true);
     const r = await vdApi('POST','/api/sources/smart-add',{url, name});
     if(r.success){
@@ -667,7 +675,7 @@ async function vdAddSource(){
   // 高级模式: 手动填了搜索接口
   if(su){
     if(!name){vdAddResult('高级模式请填名字', false);return;}
-    if(vdSources.length >= 99){vdAddResult('已达上限99个源', false);return;}
+    if(vdSources.length >= 9999){vdAddResult('已达上限9999个源', false);return;}
     const du = document.getElementById('vd-src-detail').value.trim();
     const r = await vdApi('POST','/api/sources/add',{name,search_url:su,detail_url:du});
     if(r.success){
