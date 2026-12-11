@@ -535,7 +535,7 @@ function vdTab(name){
 
 // ========== 头部状态 ==========
 async function vdCheckSystem(){
-  const s = await vdApi('GET','/system');
+  const s = await vdApi('GET','/api/system');
   const fb = document.getElementById('vd-h-ffmpeg');
   const sb = document.getElementById('vd-h-sources');
   const ffName = s.ffmpeg_path ? String(s.ffmpeg_path).split('/').pop() : '';
@@ -1005,7 +1005,7 @@ function vdRestart(){
 // ========== 实时日志 ==========
 async function vdLoadLogs(){
   const filter = document.getElementById('vd-log-filter')?.value || '';
-  const r = await vdApi('GET','/logs?n=200' + (filter ? '&task_id='+filter : ''));
+  const r = await vdApi('GET','/api/logs?n=200' + (filter ? '&task_id='+filter : ''));
   const box = document.getElementById('vd-log-box');
   if(!box || !r.logs) return;
   
@@ -1040,7 +1040,7 @@ function vdToggleAutoLog(){
 }
 
 async function vdUpdateLogFilter(){
-  const r = await vdApi('GET','/tasks');
+  const r = await vdApi('GET','/api/tasks');
   const sel = document.getElementById('vd-log-filter');
   if(!sel || !r.tasks) return;
   const cur = sel.value;
@@ -1050,7 +1050,7 @@ async function vdUpdateLogFilter(){
 }
 
 async function vdLoadSpeedMonitor(){
-  const r = await vdApi('GET','/tasks');
+  const r = await vdApi('GET','/api/tasks');
   const wrap = document.getElementById('vd-speed-monitor');
   if(!wrap) return;
   const running = r.tasks.filter(t=>['downloading','merging'].includes(t.status));
