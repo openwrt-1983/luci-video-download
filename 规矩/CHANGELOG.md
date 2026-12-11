@@ -2,6 +2,15 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### 按 OpenWrt 官方规范整改（详见 规矩/OPENWRT_STANDARD.md）
+- 🏗️ Makefile 加 `PKGARCH:=all`：本项目纯脚本，应产出通吃所有架构的 all 包（原先是 x86_64 专属）
+- 🏗️ 加 `URL`、修正头部许可证注释（GPL v3 → MIT）、删除无意义的 Build/Prepare/Build/Compile
+- 🏗️ 加 `Package/conffiles`（/etc/config/videodownload），升级保留用户配置
+- 🏗️ postinst/prerm 加 `${IPKG_INSTROOT}` 守卫：避免镜像构建期在 host 上误启服务（官方明确警告）
+- 🏗️ init.d：which 硬编码改 `command -v`、命令显式用 `/usr/bin/python3`、respawn 补官方阈值参数、清 python3-json 残留提示
+- 🏗️ build-ipk-on-router.sh 同步 conffiles + IPKG_INSTROOT 守卫
+- 🏗️ IPK 重打为 `luci-video-download_3.2.1-1_all.ipk`（Architecture: all）
+
 ### 核心修复：后端崩溃导致"装了 ffmpeg 却显示未安装"
 - 🔴 **补 python3-uuid 依赖**：OpenWrt 把标准库拆成独立 ipk，`python3-light` 不含 uuid。
   后端 `import uuid` 直接 `ModuleNotFoundError` 崩溃 → procd crash loop → 8899 端口起不来 → 徽章永远显示"FFmpeg 未安装"。

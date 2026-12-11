@@ -71,6 +71,8 @@ Maintainer: openwrt-1983
 Installed-Size: $installed_kb
 Depends: python3-light, python3-uuid, python3-urllib, ffmpeg, luci-base
 Source: https://github.com/openwrt-1983/luci-video-download
+Conffiles:
+ /etc/config/videodownload
 Description: OpenWrt Video Downloader
  Multi-source video downloader with LUCI web interface.
  FFmpeg auto m3u8 decrypt and merge to MP4. TVBox subscription import.
@@ -80,6 +82,8 @@ EOF
 # postinst
 cat > "$WORK/pkg/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
+# 镜像构建期(host)不执行, 只在真机安装时启动服务
+[ -n "${IPKG_INSTROOT}" ] && exit 0
 [ ! -d /mnt/sdb1/downloads ] && mkdir -p /mnt/sdb1/downloads
 /etc/init.d/videodownload enable 2>/dev/null
 /etc/init.d/videodownload start 2>/dev/null
@@ -87,9 +91,16 @@ exit 0
 EOF
 chmod 755 "$WORK/pkg/DEBIAN/postinst"
 
+# conffiles (官方规范: 升级保留用户配置; 每行绝对路径)
+cat > "$WORK/pkg/DEBIAN/conffiles" << 'EOF'
+/etc/config/videodownload
+EOF
+chmod 644 "$WORK/pkg/DEBIAN/conffiles"
+
 # prerm
 cat > "$WORK/pkg/DEBIAN/prerm" << 'EOF'
 #!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
 /etc/init.d/videodownload stop 2>/dev/null
 /etc/init.d/videodownload disable 2>/dev/null
 killall video_downloader.py 2>/dev/null || true
@@ -119,9 +130,9 @@ fi
 
 # control.tar
 if [ "$USE_XZ" = true ]; then
-    tar --owner=$OWNER --group=$GROUP --mtime=@0 -cJf control.tar.xz -C "$WORK/pkg/DEBIAN" control postinst prerm
+    tar --owner=$OWNER --group=$GROUP --mtime=@0 -cJf control.tar.xz -C "$WORK/pkg/DEBIAN" control conffiles postinst prerm
 else
-    tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf control.tar.gz -C "$WORK/pkg/DEBIAN" control postinst prerm
+    tar --owner=$OWNER --group=$GROUP --mtime=@0 -czf control.tar.gz -C "$WORK/pkg/DEBIAN" control conffiles postinst prerm
 fi
 
 # data.tar
