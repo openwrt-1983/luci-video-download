@@ -468,13 +468,28 @@ def ensure_dir(path):
 # ============= HTTP 工具 =============
 def _ascii_url(url):
     """中文域名转 punycode (IDNA), urllib 不接受非 ASCII 主机名。
-    例: https://盒子迷.top/禁止贩卖 → https://xn--85x722f.top/%E7%A6%81%E6%AD%A2%E8%B4%A9%E5%8D%96"""
+
+    【重要】不能用 str.encode('idna'):
+      encodings/idna.py 顶部 `from unicodedata import ucd_3_2_0`,
+      OpenWrt python3-light 把 unicodedata 拆成独立包(未装), 一调用就抛
+      ModuleNotFoundError: No module named 'unicodedata'。
+      (同 uuid / concurrent.futures / encodings-idna 的拆包坑, 已踩过多次)
+      encodings/punycode.py 只 `import codecs` (python3-base 自带, 必装), 安全。
+    例: https://盒子迷.top/禁止贩卖 → https://xn--i8sz35d1yr.top/%E7%A6%81%E6%AD%A2%E8%B4%A9%E5%8D%96
+    """
     try:
         p = urlparse(url)
         if not p.netloc or p.netloc.isascii():
             return url
         host = p.netloc.split('@')[-1].split(':')[0]   # 去掉 userinfo/端口
-        ascii_host = host.encode('idna').decode('ascii')
+        # 逐标签 punycode: 纯 ASCII 标签原样, 非 ASCII 标签加 xn-- 前缀
+        labels = []
+        for lab in host.split('.'):
+            if not lab or lab.isascii():
+                labels.append(lab)
+            else:
+                labels.append('xn--' + lab.encode('punycode').decode('ascii'))
+        ascii_host = '.'.join(labels)
         netloc = p.netloc.replace(host, ascii_host)
         # 路径里的中文交给 urllib.parse 做百分号编码
         path = urllib.parse.quote(p.path, safe='/%=?&:+,~#{}')
