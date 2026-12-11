@@ -85,8 +85,13 @@ cat > "$WORK/pkg/DEBIAN/postinst" << 'EOF'
 # 镜像构建期(host)不执行, 只在真机安装时启动服务
 [ -n "${IPKG_INSTROOT}" ] && exit 0
 [ ! -d /mnt/sdb1/downloads ] && mkdir -p /mnt/sdb1/downloads
+# 关键: LuCI 把 controller.lua/htm 编译缓存放 /tmp/luci-*cache。opkg 升级后
+# 不清缓存, uhttpd 继续跑旧 controller -> 改动看起来"没生效"(旧提示/旧超时)。
+# 官方做法(OpenWrt 论坛 jow/hnyman): 删 /tmp/luci-modulecache、indexcache、templatecache。
+rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache
+/etc/init.d/uhttpd restart >/dev/null 2>&1
 /etc/init.d/videodownload enable 2>/dev/null
-/etc/init.d/videodownload start 2>/dev/null
+/etc/init.d/videodownload restart >/dev/null 2>&1 || /etc/init.d/videodownload start 2>/dev/null
 exit 0
 EOF
 chmod 755 "$WORK/pkg/DEBIAN/postinst"

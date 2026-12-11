@@ -2,6 +2,12 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### 根治 LuCI 缓存导致改动不生效（2026-12-11 13:47）
+- 🐛 装了新包仍显示旧提示文案；根因是 LuCI 的 `/tmp/luci-modulecache`、`/tmp/luci-templatecache`、`/tmp/luci-indexcache` 缓存未清，uhttpd 一直跑旧 controller.lua，服务端代理代码改了几次都没真正生效。
+- 🔧 IPK `postinst` 增加：删除三处 LuCI 缓存 + 重启 uhttpd + 重启 videodownload 后端，保证升级后加载新代码。
+- 📚 依据 OpenWrt 官方论坛（jow/hnyman）及多方资料：LuCI 组件升级后必须清 `/tmp/luci-*` 缓存；浏览器 Ctrl+F5 只解决前端缓存，解决不了服务端 lua 缓存。
+- ✅ git 提示文本对比坐实（旧文案=584da9a，新文案=da0c782）；重打包内 postinst 校验通过。
+
 ### 修复导入时"后端服务无响应"（2026-12-11 13:42）
 - 🐛 LuCI 代理 `curl --max-time 10` 太短，批量导入写盘易超时；后端 HTTPServer 单线程，一个慢请求堵死全部，重启也没用。
 - 🔧 代理 POST 超时 10→60 秒、GET 10→30 秒；错误信息带 logread/ps 诊断命令。
