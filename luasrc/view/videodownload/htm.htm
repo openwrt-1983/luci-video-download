@@ -417,7 +417,7 @@
         </div>
         <div class="vd-form-item">
           <label>🔌 API 端口 <span style="font-size:11px;font-weight:400;opacity:.75;">(默认 8899，一般不用改)</span></label>
-          <input type="number" class="vd-input" id="vd-cfg-port" value="8899" placeholder="8899">
+          <input type="text" inputmode="numeric" class="vd-input" id="vd-cfg-port" value="8899" placeholder="8899">
         </div>
         <div class="vd-form-item" style="grid-column:1/-1;">
           <label>🎞️ FFmpeg 线程数（m3u8下载）</label>
@@ -1077,7 +1077,9 @@ async function vdLoadConfig(){
   const r = await vdApi('GET','/api/config');
   if(r.config){
     document.getElementById('vd-cfg-path').value = r.config.download_path || '';
-    document.getElementById('vd-cfg-port').value = r.config.api_port || '8899';
+    // 强制显性 8899: 后端没返回有效数字端口时一律显示 8899, 不让框为空
+    const pv = String(r.config.api_port || '');
+    document.getElementById('vd-cfg-port').value = /^\d+$/.test(pv) ? pv : '8899';
     const setSel = (id,val)=>{const s=document.getElementById(id);for(let o of s.options)if(o.value===val)o.selected=true;};
     setSel('vd-cfg-ffthreads', r.config.ffmpeg_threads || '2');
     // 成人开关不读写配置: 设置页不再有该复选框
@@ -1180,6 +1182,11 @@ async function vdLoadSpeedMonitor(){
 // 成人开关每次刷新都恢复不勾选; pageshow 同时覆盖浏览器 bfcache 恢复表单的情况
 vdResetAdultSwitch();
 window.addEventListener('pageshow', vdResetAdultSwitch);
+// API 端口框: 任何情况下都显性显示 8899(后端没给有效值/浏览器恢复空值时兜底)
+(function(){
+  var el = document.getElementById('vd-cfg-port');
+  if(el && !/^\d+$/.test(String(el.value).trim())) el.value = '8899';
+})();
 vdCheckSystem();
 setInterval(vdCheckSystem, 15000);
 setInterval(()=>{

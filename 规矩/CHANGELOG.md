@@ -2,6 +2,12 @@
 
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
+### API 端口框显性显示 8899（2026-12-11 13:34）
+- 🐛 HTML 里虽有 `value="8899"`，但 `vdLoadConfig()` 用后端返回值覆盖、浏览器也可能恢复空值，导致框里看不到数字。
+- 🔧 三重保险：HTML 写死 value+placeholder；`vdLoadConfig()` 只在后端值是纯数字时采用否则 8899；页面初始化 IIFE 再兜底一次。
+- 🔧 输入框 `type=number` → `type=text inputmode=numeric`，避免主题渲染异常，手机仍出数字键盘。
+- ✅ 重打 IPK，包内校验 value/双重兜底/依赖/config 8899 齐全。
+
 ### 成人开关语义纠正：导入全收、搜索才筛、开关不持久化（2026-12-11 13:30）
 - 🐛 上一版把"搜索时跳过成人源"误做成"导入时跳过成人源"，且开关写进 UCI 设置页。
 - 🔧 导入函数去掉 include_adult：成人源全部入库并打 is_adult 标记；`search_video()` 改为按请求参数过滤，
