@@ -66,9 +66,13 @@ endef
 
 define Package/luci-video-download/postinst
 #!/bin/sh
-# 镜像构建期(host)不执行, 只在真机安装时启动服务
+# 镜像构建期(host)不执行, 只在真机安装后执行
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 [ ! -d /mnt/sdc1/downloads ] && mkdir -p /mnt/sdc1/downloads
+# 关键: LuCI 把 controller 编译缓存放 /tmp/luci-*cache, 不清理则 uhttpd 继续用旧菜单索引,
+# 表现为"装了新包但服务菜单里找不到入口"。必须先清缓存并重启 uhttpd。
+rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache* 2>/dev/null
+/etc/init.d/uhttpd restart >/dev/null 2>&1
 /etc/init.d/videodownload enable 2>/dev/null
 # 升级安装: 必须 restart 才能真正加载新代码 (start 对已在跑的旧进程无效)
 # 首次安装: restart 可能失败, 用 || start 兜底
