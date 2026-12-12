@@ -1,5 +1,48 @@
 # 版本记录
 
+## 【95 全功能实测调试: 修复3个真bug】2026-12-12 21:40
+阿龙要求"把功能都调试好", 在95上逐项实测, 发现并修复3个真机bug(源码已改,95已部署验证):
+
+### bug1【加密HLS下载卡死/进度永远0】根因+修复
+- 现象: ffmpeg 报 `Error in the pull function/End of file` 卡死; python引擎也进度0、分片下下来但不解密、任务永不完成。
+- 根因链(逐层实测):
+  1. ffmpeg 是 OpenWrt 精简版 `--disable-decoder=h264` 只剩坏的 h264_v4l2m2m 解码器, 探测加密HLS必卡 `Could not find a valid device` → `unspecified size`, -hwaccel none/probesize/analyzeduration/输入侧copy全部实测无效。
+  2. python引擎 `download_hls_python` 的 `_get_key` 用 http_get 拿 key 是 **str**, 直接传 `aes_cbc_decrypt` → `_AES_SBOX[字符]` TypeError → 每片解密失败 continue → 进度永远0、任务不完成。curl实测 key=16字节ASCII hex, 正确解密需 `.encode()`成bytes(首字节0x47=TS明文)。
+  3. 纯Python解密600KB要9.7秒, 几十片会慢到像卡死。
+- 修复:
+  - `_get_key` 改用 curl 二进制下载 key(二进制/ASCII两种格式都对), 转 bytes 后传AES。
+  - 新增 `aes_decrypt_file()`: openssl `-nopad` 优先(600KB约0.01s, 快800倍), 纯Python兜底; HLS TS分片不做PKCS7裁剪(避免破坏188字节包对齐)。
+- 实测: 修复后分片首字节0x47(已解密), 进度0→0.5→1.1→2.2%实时更新, 速度154KB/s, file_size正常。此前的"速度不动"病根就在这。
+
+### bug2【23集显示45集/集数翻倍】根因+修复
+- 现象: 搜"狂飙人生"详情显示45条, 但集名只有23个(第02-23集各重复2次)。
+- 根因: 非凡源 play_url 不用###分线路, 而是把第二套线路(m3u8直链)用`$$$`接在最后一个item的URL值里: `第23集$share页$$$第01集$m3u8#第02集$m3u8#...`。旧代码按#拆出45条。
+- 修复: 新增 `_split_episode_items()`: 按`$$$`二次拆分成独立集, 按集名去重, 同名集优先保留m3u8直链(比share页稳定)。get_episode_lines的count和parse_episodes主循环都改用它。
+- 实测: 45条→23集(23个唯一集名), 线路显示23集, 每集URL全是m3u8直链。这是"35集显示67集"同类问题的根治。
+
+### 其余功能逐项实测(全部正常)
+- 搜索: 狂飙12条(filtered=96), 王木木0条; 各精度档过滤生效。
+- 详情/多线路: source/id参数正确(注意是`source`不是`source_id`), 线路切换数据齐全。
+- 下载模式: serial=1/limited=N/clamp99/all=0 四种limit值全对; 配置POST即写/etc/config/videodownload(重装恢复通)。
+- 分片缓存: /mnt/sdc1/downloads/.vdcache/.vdparts-<id> 跟随下载盘, 不占Flash。
+- 批量下载: 20集接口0.6秒返回全成功(之前已修)。
+- 封面代理: HTTP200/59KB JPEG, 缓存到/usr/videodownload/pic_cache, force=1单张重抓mtime更新。
+- 成人开关: /api/adult-enabled正常(95无成人源total=0, 符合7默认源配置)。
+- 搜索记录: 前端localStorage最多200条(不占路由器)。
+- sysupgrade: /usr/videodownload 在备份项里。
+- 最终: 前后端语法OK, md5三文件=源码, 测试任务全清(clear-all是GET不是POST), 机器干净。
+- 经验: 清理接口是 GET /api/clear-all (不是POST/clear-all); AES解密必须bytes; 纯Python做HLS解密太慢必须openssl优先。
+
+## 【新真机 192.168.1.95 全新部署】2026-12-12 21:10
+- 阿龙提供新真机 IP `192.168.1.95` / root/admin（此前 251 只用于测搜索、下载不行；95 是新的主力真机）。
+- 机器环境: iStoreOS/OpenWrt 22.03.7, x86, 2G内存(可用~300M), /mnt/sdc1 挂 219G; 全新机器——插件从未安装(无python3/ffmpeg/源文件/配置)。
+- opkg 源正常(阿里云22.03.7镜像), 装依赖: `opkg install python3 ffmpeg` → python3 3.10.13 + ffmpeg 5.1.3。源码仅用标准库, 无需 pip 包。
+- 用 `deploy-direct.sh 192.168.1.95 root admin` 按标准路径全新部署: /usr/bin/video_downloader.py、/etc/init.d/videodownload、/etc/config/videodownload(新建)、controller、htm 全部到位; 源列表用源码 DEFAULT_SOURCES(7源); /usr/videodownload 已加入 sysupgrade.conf。
+  - 脚本第4步 SSH channel 偶发断开, 手动补做启动+验证(不影响部署完整性, md5 三文件与源码一致)。
+- 验证: 服务 pid 正常监听 127.0.0.1:8899; /api/config 正常(download_path=/mnt/sdc1/downloads, match_ratio=0.8, strict_match=1); 实测搜"狂飙"12条(filtered=96)/"王木木"0条, 过滤器生效; LuCI 未登录访问403属正常(登录后可用)。
+- 当前95源: 7个普通源(非凡/360/金鹰/U酷/光速/虎牙/无尽), 无成人源(adult-enabled total=0, 默认红)。注意与251的120源配置不同——95是干净全新部署。
+- 本次部署包含此前所有源码修复(多线路选线get_episode_lines、匹配重写、成人开关、畸形串拆解、批量下载秒返回等), md5已核对。
+
 ## v3.2.1 - 2026-12-11 (当前 Release)
 
 ### 【35集显示67集 + 建67任务不下载】两个根因修复（2026-12-12 15:50，源码已改，待部署）

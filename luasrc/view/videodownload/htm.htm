@@ -425,7 +425,12 @@
       </div>
       <div class="vd-toolbar">
         <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdLoadTasks()">🔄 刷新</button>
+        <button class="vd-btn vd-btn-sm vd-btn-success" onclick="vdStartAll()">▶️ 全部开始</button>
+        <button class="vd-btn vd-btn-sm vd-btn-warn" onclick="vdPauseAll()">⏸️ 全部暂停</button>
+        <button class="vd-btn vd-btn-sm vd-btn-success" onclick="vdResumeAll()">▶️ 全部继续</button>
+        <button class="vd-btn vd-btn-sm vd-btn-warn" onclick="vdCancelAll()">⏹️ 全部取消</button>
         <button class="vd-btn vd-btn-sm vd-btn-warn" onclick="vdClearDone()">🗑️ 清除已完成/失败</button>
+        <button class="vd-btn vd-btn-sm vd-btn-danger" onclick="vdClearAll()">💥 清除全部任务</button>
       </div>
       <div id="vd-task-list">
         <div class="vd-empty"><div class="vd-empty-icon">📭</div>暂无下载任务</div>
@@ -440,6 +445,8 @@
         <span style="font-size:13px;color:#6b7280;">🔄 每 2 秒自动刷新</span>
         <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdLoadLogs()">🔄 立即刷新</button>
         <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdToggleAutoLog()" id="vd-log-auto-btn">⏸ 暂停自动</button>
+        <button class="vd-btn vd-btn-sm vd-btn-success" onclick="vdCopyLogs()" title="把当前日志以纯文本复制到剪贴板">📋 一键复制</button>
+        <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdExportLogs()" title="把当前日志导出为 .txt 文件">💾 一键导出</button>
         <span id="vd-log-filter-wrap" style="margin-left:auto;">
           <select class="vd-select" id="vd-log-filter" onchange="vdLoadLogs()" style="padding:6px 10px;font-size:12px;width:auto;">
             <option value="">全部任务</option>
@@ -477,6 +484,13 @@
             <option value="3">3 线程</option>
             <option value="4">4 线程</option>
           </select>
+        </div>
+        <div class="vd-form-item">
+          <label>🚀 下载限速（MB/s，填 0 或留空 = 不限速）</label>
+          <input type="text" inputmode="decimal" class="vd-input" id="vd-cfg-speedlimit" value="0" placeholder="例如 2 / 5 / 10.5，0=不限速">
+          <div style="margin-top:5px;font-size:12px;color:#6b7280;line-height:1.6;">
+            单位是 MB/秒，可填小数，任意速度都行。这是<b>单个下载任务</b>的上限；同时开多个任务时总带宽约为「单任务限速 × 任务数」。<br>保存后对<b>新开始的任务</b>生效，正在下载中的任务需重新开始才应用。
+          </div>
         </div>
         <div class="vd-form-item">
           <label>📥 下载方式（一次下几集）</label>
@@ -1323,13 +1337,16 @@ async function vdEpBatchDownload(){
   if(btn){ btn.disabled=true; btn.textContent='⏳ 提交中 '+chosen.length+' 集…'; }
   try{
     const r = await vdApi('POST','/api/download-batch',{
-      episodes:chosen.map(e=>({url:e.url,name:e.name+' - '+e.source})),
+      episodes:chosen.map(e=>({url:e.url,name:e.name+' - '+e.source,alt_urls:e.alt_urls||[]})),
       folder:vdCurrentFolder
     });
     if(r && r.success){
       const fail = r.failed || 0;
+      const dup = r.skipped_duplicate || 0;
       document.getElementById('vd-modal').classList.remove('show');
-      alert('✅ 已添加 ' + (r.count||0) + ' 个任务' + (fail ? '\n⚠️ ' + fail + ' 集添加失败：' + (r.errors||[]).join('；') : ''));
+      alert('✅ 已添加 ' + (r.count||0) + ' 个任务'
+        + (dup ? '\n🔁 已自动跳过 ' + dup + ' 个重复集（同一集的多条线路只下一遍）' : '')
+        + (fail ? '\n⚠️ ' + fail + ' 集添加失败：' + (r.errors||[]).join('；') : ''));
       vdTab('tasks');
     }else{
       alert('❌ 批量下载失败: ' + ((r&&(r.error||r.message))||'后端无响应，请查看日志'));
@@ -1373,7 +1390,10 @@ async function vdBatchAdd(){
   if(r && r.success){
     document.getElementById('vd-batch').value = '';
     const fail = r.failed || 0;
-    alert('✅ 已添加 ' + (r.count||0) + ' 个任务' + (fail ? '\n⚠️ ' + fail + ' 集添加失败：' + (r.errors||[]).join('；') : ''));
+    const dup = r.skipped_duplicate || 0;
+    alert('✅ 已添加 ' + (r.count||0) + ' 个任务'
+      + (dup ? '\n🔁 已自动跳过 ' + dup + ' 个重复集（同一集的多条线路只下一遍）' : '')
+      + (fail ? '\n⚠️ ' + fail + ' 集添加失败：' + (r.errors||[]).join('；') : ''));
     vdTab('tasks');
   }else{
     alert('❌ 批量添加失败: ' + ((r&&(r.error||r.message))||'后端无响应，请查看日志'));
@@ -1406,7 +1426,9 @@ async function vdLoadTasks(){
     const [sCls, sTxt] = sm[t.status] || ['vd-s-pend', t.status];
     const pbCls = t.status==='completed'?'done':t.status==='failed'?'fail':'';
     const engineIcon = t.engine==='ffmpeg' ? '🎞️' : '🚀';
-    const errBox = t.error ? '<div style="color:#dc2626;font-size:12px;margin-top:6px;padding:6px 10px;background:#fee2e2;border-radius:6px;max-height:60px;overflow:hidden;word-break:break-all;">❌ ' + t.error.replace(/\n/g,' | ').slice(0,150) + '</div>' : '';
+    // 失败原因要看得全、能复制: 去掉原来 max-height:60px/150字的截断, 保留换行。
+    // 这样用户可直接从界面看到 ffmpeg/python 的真实报错(如 h264_v4l2m2m), 一次定位。
+    const errBox = t.error ? '<div style="color:#dc2626;font-size:12px;margin-top:6px;padding:8px 10px;background:#fee2e2;border-radius:6px;word-break:break-all;white-space:pre-wrap;user-select:text;">❌ ' + t.error.slice(0,1200) + '</div>' : '';
     
     return '<div class="vd-task">' +
       '<div class="vd-task-head">' +
@@ -1422,6 +1444,10 @@ async function vdLoadTasks(){
         '<span>📊 ' + (t.progress||0) + '% · 💾 ' + (t.file_size?(t.file_size/1024/1024).toFixed(1)+'MB':'--') + ' · ⚡ ' + (t.speed||'0 B/s') + '</span>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
           (t.status==='failed' ? '<button class="vd-btn vd-btn-xs vd-btn-gray" onclick="vdShowLog(\'' + t.id + '\')">📝 日志</button>' : '') +
+          (t.status==='paused'
+            ? '<button class="vd-btn vd-btn-xs vd-btn-success" onclick="vdResume(\'' + t.id + '\')">▶ 继续</button>'
+            : (t.status==='downloading'||t.status==='pending'||t.status==='queued'||t.status==='merging'
+               ? '<button class="vd-btn vd-btn-xs vd-btn-warn" onclick="vdPause(\'' + t.id + '\')">⏸ 暂停</button>' : '')) +
           (t.status==='downloading'||t.status==='paused'||t.status==='pending'||t.status==='queued'||t.status==='merging' ? '<button class="vd-btn vd-btn-xs vd-btn-danger" onclick="vdCancel(\'' + t.id + '\')">✖ 取消</button>' : '') +
         '</div>' +
       '</div>' +
@@ -1431,7 +1457,39 @@ async function vdLoadTasks(){
 }
 
 async function vdCancel(id){if(!confirm('确定取消？'))return;await vdApi('POST','/api/cancel',{id});vdLoadTasks();}
+async function vdPause(id){const r=await vdApi('POST','/api/pause',{id});if(r&&r.success===false)alert('❌ '+(r.message||'暂停失败'));vdLoadTasks();}
+async function vdResume(id){const r=await vdApi('POST','/api/resume',{id});if(r&&r.success===false)alert('❌ '+(r.message||'继续失败'));vdLoadTasks();}
+async function vdPauseAll(){
+  if(!confirm('⏸️ 确定暂停所有正在下载的任务？\n\n进度会保留, 点"全部继续"从原处接着下。'))return;
+  const r = await vdApi('GET','/api/pause-all');
+  alert('⏸️ 已暂停 ' + ((r&&r.paused)||0) + ' 个任务');
+  vdLoadTasks();
+}
+async function vdResumeAll(){
+  const r = await vdApi('GET','/api/resume-all');
+  alert('▶️ 已继续 ' + ((r&&r.resumed)||0) + ' 个任务');
+  vdLoadTasks();
+}
 async function vdClearDone(){if(!confirm('清除已完成/失败任务？'))return;await vdApi('GET','/api/clear');vdLoadTasks();}
+async function vdClearAll(){
+  if(!confirm('⚠️ 确定清除全部任务？\n\n· 会停止所有正在下载/排队的任务\n· 只清任务记录和未完成的临时分片\n· 已下载好的视频文件不会删除\n\n此操作不可撤销。'))return;
+  const r = await vdApi('GET','/api/clear-all');
+  alert('✅ 已清除 ' + ((r&&r.cleared)||0) + ' 个任务' + ((r&&r.stopped)?('，停止 '+r.stopped+' 个下载中任务'):''));
+  vdLoadTasks();
+}
+async function vdStartAll(){
+  if(!confirm('▶️ 确定重试所有失败/已取消的任务？\n\n· 只对"失败/已取消"的任务重新下载\n· 不影响已完成和正在下载的任务'))return;
+  const r = await vdApi('GET','/api/retry-all');
+  alert('✅ 已重新添加 ' + ((r&&r.started)||0) + ' 个任务'
+    + (r&&r.failed ? '\n⚠️ ' + r.failed + ' 个重试失败：' + (r.errors||[]).join('；') : ''));
+  vdLoadTasks();
+}
+async function vdCancelAll(){
+  if(!confirm('⏹️ 确定取消所有正在下载/排队的任务？\n\n· 只停止进行中的任务\n· 已有任务记录会保留（状态变为已取消）\n· 已下载好的视频文件不会删除'))return;
+  const r = await vdApi('GET','/api/cancel-all');
+  alert('⏹️ 已停止 ' + ((r&&r.stopped)||0) + ' 个任务');
+  vdLoadTasks();
+}
 
 async function vdShowLog(id){
   const r = await vdApi('GET','/api/log?id=' + id);
@@ -1560,6 +1618,9 @@ async function vdLoadConfig(){
     setSel('vd-cfg-dlmode', mode);
     const dn = String(r.config.max_concurrent_downloads || '3');
     document.getElementById('vd-cfg-dlnum').value = /^\d+$/.test(dn) ? dn : '3';
+    // 限速: 回显已存值(0/空=不限速), 非法值显示 0
+    const sl = String(r.config.speed_limit == null ? '0' : r.config.speed_limit).trim();
+    document.getElementById('vd-cfg-speedlimit').value = /^\d+(\.\d+)?$/.test(sl) ? sl : '0';
     vdDlModeChange();
     // 下载缓存上限: 输入框回显配置值(留空=默认256), 后面显示当前下载盘缓存占用/上限
     const tc = String(r.config.tmp_cache_size || '').trim();
@@ -1582,6 +1643,7 @@ async function vdSaveConfig(){
     download_path: document.getElementById('vd-cfg-path').value.trim(),
     api_port: document.getElementById('vd-cfg-port').value.trim(),
     ffmpeg_threads: document.getElementById('vd-cfg-ffthreads').value,
+    speed_limit: document.getElementById('vd-cfg-speedlimit').value.trim() || '0',
     download_mode: document.getElementById('vd-cfg-dlmode').value,
     max_concurrent_downloads: document.getElementById('vd-cfg-dlnum').value.trim(),
     tmp_cache_size: document.getElementById('vd-cfg-tmpcache').value.trim(),
@@ -1589,6 +1651,13 @@ async function vdSaveConfig(){
   };
   if(!cfg.download_path){ alert('❌ 下载路径不能为空'); return; }
   if(!/^\d+$/.test(cfg.api_port)){ alert('❌ 端口必须是数字'); return; }
+  // 下载限速: 0/空=不限速; 其余必须是非负数字(支持小数), 任意速度
+  if(!/^\d+(\.\d+)?$/.test(cfg.speed_limit)){
+    alert('❌ 下载限速只能填数字（MB/s），如 2 / 5 / 10.5，0=不限速'); return;
+  }
+  const slNum = parseFloat(cfg.speed_limit);
+  if(!isFinite(slNum) || slNum < 0){ alert('❌ 下载限速必须是 0 或正数'); return; }
+  cfg.speed_limit = String(slNum);
   // 下载缓存上限: 留空=默认256, 填了必须是 1-4096 的数字; 缓存放下载盘, 超大值仍二次确认防占满硬盘
   if(cfg.tmp_cache_size && !/^\d+$/.test(cfg.tmp_cache_size)){
     alert('❌ 下载缓存上限只能填数字，或留空用默认值'); return;
@@ -1659,6 +1728,63 @@ function vdToggleAutoLog(){
   vdAutoLog = !vdAutoLog;
   const btn = document.getElementById('vd-log-auto-btn');
   if(btn) btn.textContent = vdAutoLog ? '⏸ 暂停自动' : '▶ 开启自动';
+}
+
+// 取当前实时日志的纯文本(所见即所得: 用户看到什么就复制/导出什么)
+function vdCurrentLogsText(){
+  const box = document.getElementById('vd-log-box');
+  if(!box) return '';
+  return ((box.innerText || box.textContent || '') + '').replace(/\n{3,}/g,'\n\n').trim();
+}
+
+// 一键复制: 同步执行, 保证点击手势不丢失(HTTP 下 navigator.clipboard 不可用, 用 execCommand 兜底)
+function vdCopyLogs(){
+  const text = vdCurrentLogsText();
+  if(!text){ alert('暂无日志可复制，请先点「立即刷新」'); return; }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly','');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try{ ta.setSelectionRange(0, ta.value.length); }catch(e){}
+  let ok = false;
+  try{ ok = document.execCommand('copy'); }catch(e){}
+  document.body.removeChild(ta);
+  if(ok){ alert('✅ 已复制当前日志到剪贴板'); return; }
+  // 最后尝试 Clipboard API (仅 HTTPS/安全上下文可用)
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(
+      ()=>alert('✅ 已复制当前日志到剪贴板'),
+      ()=>alert('❌ 复制失败，请改用「一键导出」')
+    );
+  }else{
+    alert('❌ 复制失败，请改用「一键导出」');
+  }
+}
+
+// 一键导出: 生成 UTF-8 的 .txt 文件下载
+function vdExportLogs(){
+  const text = vdCurrentLogsText();
+  if(!text){ alert('暂无日志可导出，请先点「立即刷新」'); return; }
+  try{
+    const header = '# OpenWrt Video Downloader 实时日志\n# 导出时间: ' + new Date().toLocaleString() + '\n\n';
+    const blob = new Blob([header + text], {type:'text/plain;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const ts = new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+    a.download = 'videodownload-log-' + ts + '.txt';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+  }catch(e){
+    alert('❌ 导出失败: ' + ((e && e.message) || e));
+  }
 }
 
 async function vdUpdateLogFilter(){

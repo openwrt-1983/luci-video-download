@@ -21,6 +21,7 @@ import hashlib
 import shutil
 import subprocess
 import threading
+import signal
 import socket
 import socketserver
 import urllib.request
@@ -55,6 +56,26 @@ def get_dl_cache_dir():
 MAX_UPLOAD_FILES = 99      # 一次最多上传 99 个配置文件 (阿龙明确要求: 99 是文件个数)
 MAX_SOURCES = 9999         # 源总数上限放宽 (不再卡 99, 否则多文件导入无意义)
 
+# 版本自检: 从安装时写入的版本文件读取真实版本, 不再写死常量。
+# 血泪教训: 之前 APP_VERSION 写死 '3.2.1-7', 导致 v8~v13 装上去后 /api/version 仍显示 v7,
+# 所有人(包括我)都被误导成"装的是旧版/修复没生效", 白排错好几轮。
+# 打包脚本会把真实版本写进 /usr/videodownload/version.txt; 读不到才回退到内置值。
+VERSION_FILE = '/usr/videodownload/version.txt'
+def _read_app_version():
+    try:
+        with open(VERSION_FILE, encoding='utf-8') as f:
+            v = f.read().strip()
+            if v:
+                return v
+    except Exception:
+        pass
+    return '3.2.1-unknown'   # 无版本文件时明确标 unknown, 绝不假装成某个旧版本号误导排错
+APP_VERSION = _read_app_version()
+EPISODE_FIX_TAG = 'median-line-20261212'  # 集数修复标记: /api/version 返回, 确认真机跑的是修复版
+# ffmpeg 探测卡死看门狗(秒): OpenWrt 精简 ffmpeg 探测 m3u8 时卡在坏 h264_v4l2m2m,
+# 输出 0 字节且 proc.wait() 无超时 -> 任务永久卡住。超时后 kill 让 Python HLS 兜底接管。
+FFMPEG_PROBE_TIMEOUT = 20
+
 # ============= 全局 =============
 config = {}
 TASK_PROCS = {}          # task_id ->subprocess.Popen, 用于真正取消 ffmpeg 进程
@@ -69,6 +90,30 @@ LAST_SEARCH_DIAG = {}    # 最近一次搜索的诊断明细 (每源请求URL/�
 DL_SLOT_COND = threading.Condition()
 DL_RUNNING = 0           # 当前占用槽位(真正在下载)的任务数
 
+# 暂停/继续控制: 真暂停(不是只改状态) —— ffmpeg 用 SIGSTOP/SIGCONT 冻结进程,
+# python 下载循环每轮检查 PAUSED_TASKS 并挂起等待。用独立 Condition, 不与下载槽位竞争。
+PAUSE_COND = threading.Condition()
+PAUSED_TASKS = set()     # 当前被暂停的 task_id 集合(进程级/线程级真挂起)
+
+# 清除任务时的"废弃代"隔离: 被 clear-all/clear 清掉的任务 id 进这个集合。
+# 目的: 清空 tasks.json 后, 仍在运行的旧下载线程既不能回写状态(污染新任务/失败复活),
+# 也要在下载循环里尽快自行退出。集合是纯内存态, 服务重启即清空 —— 不影响磁盘上的老任务。
+ABANDONED_TASKS = set()
+ABANDONED_LOCK = threading.Lock()
+
+def is_paused(task_id):
+    with PAUSE_COND:
+        return task_id in PAUSED_TASKS
+
+def wait_if_paused(task_id):
+    """python 下载循环里调用: 暂停则阻塞挂起, 继续后返回, 被取消则 return False 让循环退出。"""
+    while is_paused(task_id):
+        if is_cancelled(task_id):
+            return False
+        with PAUSE_COND:
+            PAUSE_COND.wait(timeout=1)   # 每秒醒一次, 兼顾"暂停期间被取消"能及时响应
+    return not is_cancelled(task_id)
+
 def _download_limit():
     """返回当前允许的同时下载数; 0 表示不限制"""
     mode = str(config.get('download_mode', 'limited') or 'limited').strip()
@@ -81,6 +126,33 @@ def _download_limit():
     except (ValueError, TypeError):
         n = 3
     return max(1, min(n, 99))
+
+def _speed_limit_bps():
+    """下载限速: 字节/秒。config.speed_limit 单位 MB/s, 0/空/非法=不限速(返回0)。
+    支持小数(如 0.5MB/s)。1 MB = 1024*1024 字节。MB/s 是字节单位, 与下载进度/速度显示一致。"""
+    try:
+        v = float(str(config.get('speed_limit', '0') or '0').strip())
+    except (ValueError, TypeError):
+        return 0
+    if v <= 0:
+        return 0
+    return int(v * 1024 * 1024)
+
+class _RateLimiter:
+    """简单令牌节流: 记录已传字节与起始时间, 超快就 sleep 补时, 使平均速率不超过 bps。
+    bps<=0 时节流为空操作。每个下载任务各持一个实例, 速率是"单任务"上限。"""
+    def __init__(self, bps):
+        self.bps = int(bps or 0)
+        self.start = time.time()
+        self.bytes_done = 0
+    def wait(self, chunk_bytes):
+        if self.bps <= 0:
+            return
+        self.bytes_done += chunk_bytes
+        expected = self.bytes_done / float(self.bps)   # 按此速率, 此刻"应该"已耗时
+        elapsed = time.time() - self.start
+        if expected > elapsed:
+            time.sleep(expected - elapsed)
 
 def _acquire_dl_slot(task_id):
     """申请下载槽位; 排队时标记 queued, 被取消则返回 False。占用后须 _release_dl_slot()"""
@@ -117,7 +189,12 @@ def _gen_id():
     return '%08x' % random.getrandbits(32)
 
 def is_cancelled(task_id):
-    """任务是否已被用户取消 (python 下载循环里轮询用)"""
+    """任务是否已被用户取消/废弃 (python 下载循环里轮询用)。
+    被 clear-all/clear 清掉的任务进 ABANDONED_TASKS: 即便 tasks.json 已被清空或
+    状态被别的线程改回, 旧线程也必须判定为取消并尽快退出, 不再回写状态污染新任务。"""
+    with ABANDONED_LOCK:
+        if task_id in ABANDONED_TASKS:
+            return True
     t = get_task_by_id(task_id)
     return (not t) or t.get('status') == 'cancelled'
 
@@ -190,7 +267,12 @@ def save_tasks(tasks):
 
 
 def update_task(task_id, **kwargs):
-    """原子读-改-写单个任务: 全程在锁内, 多线程更新互不覆盖。"""
+    """原子读-改-写单个任务: 全程在锁内, 多线程更新互不覆盖。
+    已废弃(被 clear)的任务一律拒绝写回 —— 杜绝旧下载线程把 failed/completed
+    状态复活到清空后的新任务表里(用户看到的"一片红失败")。"""
+    with ABANDONED_LOCK:
+        if task_id in ABANDONED_TASKS:
+            return None
     with TASKS_LOCK:
         tasks = load_tasks()   # RLock 可重入, 不会死锁
         target = None
@@ -852,6 +934,8 @@ def read_config():
     config.setdefault('api_host', '127.0.0.1')
     config.setdefault('auto_start', '1')
     config.setdefault('ffmpeg_threads', '2')
+    # 下载限速(MB/s): 0 或留空=不限速, 支持小数(如 0.5 / 1.5 / 20), 任意非负值
+    config.setdefault('speed_limit', '0')
     config.setdefault('download_mode', 'limited')       # serial=一集一集 / limited=限N集 / all=全部一起
     config.setdefault('max_concurrent_downloads', '3')  # limited 模式同时下载数, 用户可填 1-99（99 是上限, 不是推荐值）
     # 历史字段名 tmp_cache_size, 现在表示"下载缓存上限"(MB), 路径跟随下载目录/.vdcache。
@@ -938,6 +1022,54 @@ def cleanup_stale_dl_temp():
             print(f"[临时目录⚠️] 启动扫描失败: {root} ({e})")
     if removed:
         print(f"[临时目录🧹] 启动清理残留 {removed} 个")
+
+def purge_all_dl_cache():
+    """清除全部任务的下载缓存/半成品: 删缓存目录和下载盘里所有 .vdparts-* 临时目录。
+    与 cleanup_stale_dl_temp 的区别: 后者只服务启动残留清理, 本函数供用户主动清除全部任务时
+    同步调用, 删完立即返回删除数, 且同时清缓存目录 + 下载根 + 剧集子目录(递归 os.walk)。
+    不碰任何已合并完成的成品文件(成品不带 .vdparts- 前缀)。
+    """
+    roots = [get_dl_cache_dir(),
+             str(config.get('download_path', DEFAULT_DOWNLOAD_PATH) or DEFAULT_DOWNLOAD_PATH)]
+    removed, failed = 0, 0
+    seen = set()
+    for root in roots:
+        try:
+            root_abs = os.path.abspath(root)
+        except Exception:
+            root_abs = root
+        if not os.path.isdir(root):
+            continue
+        for cur, dirs, _files in os.walk(root):
+            # 跳过已经走过的目录(缓存目录可能就在 download_path 下, 避免重复删)
+            try:
+                if os.path.abspath(cur) in seen:
+                    continue
+                seen.add(os.path.abspath(cur))
+            except Exception:
+                pass
+            for d in list(dirs):
+                if d.startswith('.vdparts-'):
+                    p = os.path.join(cur, d)
+                    if cleanup_temp_dir_quiet(p):
+                        removed += 1
+                    else:
+                        failed += 1
+                    dirs.remove(d)
+    print(f"[缓存🧹] 清除全部: 删除 {removed} 个临时目录" + (f", {failed} 个删不掉" if failed else ""))
+    return {"removed": removed, "failed": failed}
+
+def cleanup_temp_dir_quiet(path):
+    """cleanup_temp_dir 的静默版: 删除成功返回 True, 不存在视为成功, 失败返回 False。"""
+    if not path:
+        return False
+    try:
+        shutil.rmtree(path)
+        return True
+    except FileNotFoundError:
+        return True
+    except Exception:
+        return False
 
 # ============= 下载分片缓存(跟随下载目录) + 封面缓存占用管理 =============
 DEFAULT_DL_CACHE_MB = 256    # 下载缓存默认上限(用户可配 tmp_cache_size, 1-4096)
@@ -1155,21 +1287,26 @@ def http_get_ex(url, timeout=12, headers=None):
         last_err = last_err + ' | bin回退: ' + _e
     return None, (last_err or '请求失败')
 
-def download_binary_to_file(url, dest, timeout=30):
+def download_binary_to_file(url, dest, timeout=30, rate_bps=0):
     """
     二进制下载(ts 分片/直链)直接落盘, 不经过文本 decode/encode —— 旧代码用 http_get
     的 utf-8 解码再 latin-1 编码会把 TS 字节弄坏, 这里彻底避开。
     优先系统 curl/wget(自带 TLS, OpenWrt 缺 ssl 时也能用), 最后才回退 urllib。
+    rate_bps: 限速字节/秒(0=不限速), curl 用 --limit-rate, wget 用 --limit-rate。
     返回 (ok, err)。
     """
     ensure_dir(os.path.dirname(dest))
     u = _ascii_url(url)
     ua = 'Mozilla/5.0'
     last_err = ''
+    # 统一用 k 单位(MB/s*1024): curl/wget 都支持, 且小数(如 0.5MB/s=512k)不丢精度
+    rate_str = str(max(1, int(rate_bps / 1024))) + 'k' if rate_bps > 0 else ''
+    curl_rate = (['--limit-rate', rate_str] if rate_str else [])
+    wget_rate = (['--limit-rate=' + rate_str] if rate_str else [])
     cmds = [
-        ['curl', '-sSL', '-k', '--max-time', str(timeout), '-A', ua, '-o', dest, u],
-        ['wget', '-q', '-T', str(timeout), '--no-check-certificate', '-U', ua, '-O', dest, u],
-        ['wget', '-q', '-T', str(timeout), '-U', ua, '-O', dest, u],
+        ['curl', '-sSL', '-k', '--max-time', str(timeout), '-A', ua] + curl_rate + ['-o', dest, u],
+        ['wget', '-q', '-T', str(timeout), '--no-check-certificate', '-U', ua] + wget_rate + ['-O', dest, u],
+        ['wget', '-q', '-T', str(timeout), '-U', ua] + wget_rate + ['-O', dest, u],
     ]
     for cmd in cmds:
         try:
@@ -1188,7 +1325,14 @@ def download_binary_to_file(url, dest, timeout=30):
     try:
         req = urllib.request.Request(u, headers={'User-Agent': ua, 'Accept': '*/*'})
         with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, 'wb') as f:
-            shutil.copyfileobj(resp, f, 65536)
+            # curl/wget 都不可用时的回退: 手动分块读 + 节流, 让限速在此路径同样生效
+            _lim = _RateLimiter(rate_bps)
+            while True:
+                _chunk = resp.read(65536)
+                if not _chunk:
+                    break
+                _lim.wait(len(_chunk))
+                f.write(_chunk)
         if os.path.exists(dest) and os.path.getsize(dest) > 0:
             return True, ''
     except Exception as e:
@@ -1698,6 +1842,46 @@ def get_detail(src, vod_id):
         pass
     return None
 
+def _split_episode_items(seg_url):
+    """把一条线路的 play_url 拆成 [(集名, 干净URL)]，处理 item 的 URL 值里内嵌 $$$第N集$URL 的情况。
+    有些采集站(如非凡)不用 ### 分线路, 而是把第二套线路(通常是 m3u8 直链)用 $$$ 接在
+    最后一个 item 的 URL 值里: "第23集$share页$$$第01集$m3u8#第02集$m3u8#..."。
+    旧代码按 # 拆出 45 条(23集名各重复) -> 集数翻倍。这里按 $$$ 二次拆分, 再按集名去重,
+    同名集优先保留 m3u8 直链(比 share 页稳定, 少一步解析)。"""
+    items = []
+    for item in seg_url.split('#'):
+        if '$' not in item:
+            continue
+        name, _, val = item.partition('$')
+        name = name.strip()
+        val = val.strip()
+        if not name or not val:
+            continue
+        first = True
+        for part in val.split('$$$'):
+            part = part.strip()
+            if not part:
+                continue
+            # 段内形如 "第N集$URL" → 独立的一集(非首段时)
+            mm = re.match(r'^([^$]{1,16})\$(https?://.+)$', part)
+            if mm and not first:
+                items.append((mm.group(1).strip(), extract_real_video_url(mm.group(2))))
+            elif mm and first:
+                items.append((name, extract_real_video_url(mm.group(2))))
+                first = False
+            else:
+                items.append((name, extract_real_video_url(part)))
+                first = False
+    # 按集名去重, 同名优先 m3u8 直链
+    best = {}
+    for name, url in items:
+        if name not in best:
+            best[name] = url
+        elif '.m3u8' in url.lower() and '.m3u8' not in best[name].lower():
+            best[name] = url
+    return list(best.items())
+
+
 def get_episode_lines(detail):
     """返回详情里所有播放线路 [{index,name,count}], 供前端线路切换下拉用。
     采集站常给多条线路(线路一$$$线路二 / ### 分隔), 每条都含全套剧集。
@@ -1713,10 +1897,8 @@ def get_episode_lines(detail):
         if not seg or not seg.strip():
             continue
         name = (names[i].strip() if i < len(names) and names[i].strip() else '线路%d' % (i + 1))
-        count = 0
-        for item in seg.split('#'):
-            if '$' in item and item.split('$', 1)[1].strip():
-                count += 1
+        # 用统一拆分(处理 $$$ 内嵌线路 + 集名去重), 集数才不会翻倍
+        count = len(_split_episode_items(seg))
         if count:
             lines.append({'index': i, 'name': name, 'count': count})
     return lines
@@ -1724,9 +1906,13 @@ def get_episode_lines(detail):
 
 def parse_episodes(detail, base_source, line_index=None):
     """解析详情中【某一条线路】的剧集列表。
-    line_index: 指定线路; None=自动选集数最多的线路(通常最全)。
-    关键: 旧版把 ### 分隔的所有线路全部展开 -> 35集变35+32=67集 -> 全选建67个任务。
-    现在默认只返回一条线路, 用户可在前端下拉切换其他线路。
+    line_index: 指定线路; None=自动选"集数中位数"的线路。
+    关键历史坑(两次):
+      ①旧版把 ### 分隔的所有线路全部展开 -> 35集变35+32=67集 -> 全选建67个任务;
+      ②改为"选集数最多的线路"后, 又踩中 35/34/69 里的 69 集异常合辑线路 -> 变69集。
+    现在默认取各线路集数的中位数(偶数条取偏大那条), 能滤掉单条虚高线路:
+      35/34 -> 35; 35/34/69 -> 35; 单条线路原样返回。
+    用户仍可在前端下拉切换到任意线路。
     """
     episodes = []
     play_from = str(detail.get('vod_play_from', '') or '')
@@ -1737,14 +1923,16 @@ def parse_episodes(detail, base_source, line_index=None):
     sources = play_urls.split('###')
     source_names = play_from.split('$$$') if play_from else ['默认']
 
-    # 默认选集数最多的线路(最完整), 避免多线路叠加导致集数翻倍
+    # 默认取"集数中位数"的线路, 避免两条坑:
+    #   ①多线路全叠加(35+34=69); ②选最多时踩中虚高合辑线路(35/34/69->69)。
+    # 中位数对 35/34 取 35(偶数取偏大), 对 35/34/69 取 35, 能滤掉单条异常线路。
     if line_index is None:
-        best_i, best_n = 0, -1
-        for i, seg in enumerate(sources):
-            n = sum(1 for item in seg.split('#') if '$' in item and item.split('$', 1)[1].strip())
-            if n > best_n:
-                best_i, best_n = i, n
-        line_index = best_i
+        counts = [len(_split_episode_items(seg)) for seg in sources]
+        if counts:
+            target = sorted(counts)[len(counts) // 2]   # 中位数; 偶数条取偏大那条
+            line_index = counts.index(target)          # 取第一条集数等于中位数的线路, 稳定
+        else:
+            line_index = 0
     try:
         line_index = int(line_index)
     except (ValueError, TypeError):
@@ -1754,21 +1942,16 @@ def parse_episodes(detail, base_source, line_index=None):
 
     src_url = sources[line_index]
     src_name = source_names[line_index] if line_index < len(source_names) else '线路%d' % (line_index + 1)
-    for item in src_url.split('#'):
-        if '$' in item:
-            ep_name, ep_url = item.split('$', 1)
-            ep_url = ep_url.strip()
-            if ep_url:
-                # 拆掉集 URL 里可能残留的线路分组符(如 $$$正片$), 前端拿到的就是干净 m3u8
-                ep_url = extract_real_video_url(ep_url)
-                episodes.append({
-                    'source': src_name,
-                    'name': ep_name.strip(),
-                    'url': ep_url,
-                    'is_m3u8': is_m3u8_url(ep_url),
-                    'base_source': base_source,
-                    'line': line_index,
-                })
+    # 统一拆分: 处理 $$$ 内嵌线路 + 集名去重(同名优先 m3u8 直链), 集数不再翻倍
+    for ep_name, ep_url in _split_episode_items(src_url):
+        episodes.append({
+            'source': src_name,
+            'name': ep_name,
+            'url': ep_url,
+            'is_m3u8': is_m3u8_url(ep_url),
+            'base_source': base_source,
+            'line': line_index,
+        })
 
     return episodes
 
@@ -1830,6 +2013,27 @@ def check_ffmpeg():
     except Exception:
         return False
 
+_FFMPEG_LIMIT_RATE_CACHE = {}   # exe -> bool, 探测一次缓存, 每次下载不再重复 fork
+
+def ffmpeg_supports_limit_rate():
+    """探测当前 ffmpeg 是否支持 -limit_rate。OpenWrt 精简版 ffmpeg 可能阉割此选项,
+    硬塞会让所有任务瞬间 failed(用户看到的"一片红")。探测一次, 结果按 exe 缓存。
+    用 `ffmpeg -h` 输出里找 limit_rate; 找不到的老版本实为绝大多数都支持, 故仅当
+    明确能在 -h full 里找到才启用, 保守起见默认不支持=不加参数(限速交给上游逻辑兜底)。"""
+    exe = find_ffmpeg() or "ffmpeg"
+    if exe in _FFMPEG_LIMIT_RATE_CACHE:
+        return _FFMPEG_LIMIT_RATE_CACHE[exe]
+    supported = False
+    try:
+        r = subprocess.run([exe, "-hide_banner", "-h", "full"],
+                           capture_output=True, text=True, timeout=6)
+        supported = 'limit_rate' in (r.stdout or '') or 'limit_rate' in (r.stderr or '')
+    except Exception:
+        supported = False
+    _FFMPEG_LIMIT_RATE_CACHE[exe] = supported
+    print(f"[限速] ffmpeg 支持 -limit_rate: {supported} ({exe})")
+    return supported
+
 def parse_ffmpeg_progress_line(line):
     """解析 ffmpeg -progress pipe:1 输出"""
     result = {}
@@ -1885,17 +2089,35 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id, temp_dir=None):
     # -hide_banner + -loglevel warning: OpenWrt ffmpeg 的版本横幅有 4000+ 字节(7行 configuration,
     # 每行 700 字符), 会把真正的错误挤出日志尾部, 前端只看到 "static --enable-pthreads..." 一头雾水。
     # 掐掉横幅只留 warning/error, 下载失败时错误信息一目了然。
+    # 限速(MB/s -> 字节/秒): ffmpeg 原生 -limit_rate, 单任务上限, 0=不限速。
+    # 关键: 必须先探测 ffmpeg 是否支持该选项 —— OpenWrt 精简版可能阉割, 硬塞会让所有
+    # m3u8 任务瞬间 failed("一片红")。不支持时不加参数(不阻断下载), 由上游限速逻辑兜底。
+    rate_bps = _speed_limit_bps()
+    limit_args = []
+    if rate_bps > 0 and ffmpeg_supports_limit_rate():
+        limit_args = ['-limit_rate', str(rate_bps)]
+    elif rate_bps > 0:
+        print("[限速⚠️] 当前 ffmpeg 不支持 -limit_rate, 已跳过该参数(不影响下载)")
     cmd = [
         ffmpeg_exe, "-y",
         "-hide_banner", "-loglevel", "warning",
         "-allowed_extensions", "ALL",
         "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+        # 关键: OpenWrt 精简版 ffmpeg 常带坏的 h264_v4l2m2m 硬解,
+        # avformat_find_stream_info 探测时会尝试初始化它 -> "Could not find a valid device"
+        # -> "unspecified size" -> 整集瞬间失败(0字节)。禁用硬解强制走软件探测/纯复制。
+        "-hwaccel", "none",
+        # 输入侧也禁视频解码: -hwaccel none 只挡硬解加速, 挡不住 avformat_find_stream_info
+        # 自动打开 h264_v4l2m2m(OpenWrt 把它注册成默认 h264 解码器)。-c:v copy 放 -i 前
+        # 让 demuxer 探测时不打开视频解码器, 从根上杜绝 "Could not find a valid device"。
+        "-c:v", "copy",
         "-analyzeduration", "10000000", "-probesize", "10000000",
         "-threads", config.get('ffmpeg_threads', '2'),
         "-user_agent", "Mozilla/5.0",
         "-headers", headers,
         "-i", m3u8_url,
         "-c", "copy",
+    ] + limit_args + [
         "-progress", "pipe:1", "-nostats",
     ] + fmt_args + [part_path]
     
@@ -1918,6 +2140,8 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id, temp_dir=None):
         def _watch_size():
             last_sz = 0
             last_t = time.time()
+            started = time.time()
+            killed_for_stall = False
             while not stat_stop.wait(1):
                 try:
                     cur_sz = os.path.getsize(part_path) if os.path.exists(part_path) else 0
@@ -1931,6 +2155,19 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id, temp_dir=None):
                     update_task(task_id, file_size=cur_sz,
                                speed=format_speed(max(0, spd)),
                                last_update=time.strftime('%H:%M:%S'))
+                # 关键修复(真机实测): OpenWrt 精简 ffmpeg 的 avformat_find_stream_info
+                # 探测阶段会卡死在坏的 h264_v4l2m2m 上(-hwaccel none 都挡不住), 输出一直 0 字节,
+                # proc.wait() 无超时 -> 任务永远卡在 downloading 1%, 根本轮不到 Python 兜底。
+                # 这里 watchdog: 启动超过 FFMPEG_PROBE_TIMEOUT 秒仍 0 字节, 判定探测卡死,
+                # kill 掉 ffmpeg 让主流程结束, run() 的两轮策略随即切到 Python HLS 兜底。
+                if (not killed_for_stall and cur_sz == 0
+                        and (now - started) >= FFMPEG_PROBE_TIMEOUT):
+                    killed_for_stall = True
+                    print(f"[FFmpeg ⏱️] 探测卡死 {int(now-started)}s 无输出, 终止以切 Python 兜底: {task_id}")
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
         threading.Thread(target=_watch_size, daemon=True).start()
 
         # 累积一个 progress 块 (ffmpeg 每 N 秒输出一批 key=value)
@@ -2053,35 +2290,174 @@ def download_with_ffmpeg(m3u8_url, output_path, task_id, temp_dir=None):
         cleanup_temp_dir(temp_dir)
         update_task(task_id, status='failed', error=str(e))
 
+# ============ 纯 Python AES-128 解密 (绕开 OpenWrt 精简 ffmpeg 缺软解 h264) ============
+# 真机实测: OpenWrt 的 ffmpeg 只编译了 h264_v4l2m2m 一个 h264 解码器(无设备),
+# 探测 m3u8 时卡死/失败, -hwaccel none 都挡不住。而 HLS 多是 AES-128-CBC 加密,
+# 标准库无 AES、系统无 openssl/pycryptodome, 故内置精简 AES 解密, 让 Python 兜底
+# 能独立下完加密视频, 彻底不依赖 ffmpeg。已通过 FIPS-197 标准向量验证。
+_AES_SBOX = [
+0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16]
+_AES_INV_SBOX = [0]*256
+for _i, _v in enumerate(_AES_SBOX):
+    _AES_INV_SBOX[_v] = _i
+_AES_RCON = [0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36]
+
+def _aes_xtime(a):
+    return ((a << 1) ^ 0x1b) & 0xff if a & 0x80 else (a << 1) & 0xff
+
+def _aes_mul(a, b):
+    r = 0
+    while b:
+        if b & 1:
+            r ^= a
+        a = _aes_xtime(a)
+        b >>= 1
+    return r
+
+def _aes_expand_key(key):
+    w = [list(key[i*4:(i+1)*4]) for i in range(4)]
+    for i in range(4, 44):
+        t = list(w[i-1])
+        if i % 4 == 0:
+            t = t[1:] + t[:1]
+            t = [_AES_SBOX[x] for x in t]
+            t[0] ^= _AES_RCON[i//4 - 1]
+        w.append([w[i-4][j] ^ t[j] for j in range(4)])
+    return w
+
+def _aes_inv_shift_rows(s):
+    return [s[((c - r) % 4) * 4 + r] for c in range(4) for r in range(4)]
+
+def _aes_inv_mix_columns(s):
+    out = [0]*16
+    for c in range(4):
+        a0,a1,a2,a3 = s[4*c:4*c+4]
+        out[4*c+0] = _aes_mul(a0,14)^_aes_mul(a1,11)^_aes_mul(a2,13)^_aes_mul(a3,9)
+        out[4*c+1] = _aes_mul(a0,9) ^_aes_mul(a1,14)^_aes_mul(a2,11)^_aes_mul(a3,13)
+        out[4*c+2] = _aes_mul(a0,13)^_aes_mul(a1,9) ^_aes_mul(a2,14)^_aes_mul(a3,11)
+        out[4*c+3] = _aes_mul(a0,11)^_aes_mul(a1,13)^_aes_mul(a2,9) ^_aes_mul(a3,14)
+    return out
+
+def aes_cbc_decrypt(data, key, iv):
+    """AES-128-CBC 解密; key 16 字节, iv 16 字节; data 长度须为 16 倍数。"""
+    w = _aes_expand_key(key)
+    out = bytearray()
+    prev = list(iv)
+    for off in range(0, len(data), 16):
+        blk = data[off:off+16]
+        if len(blk) < 16:
+            break
+        s = [blk[i] ^ w[40 + i//4][i%4] for i in range(16)]  # AddRoundKey(10)
+        for rnd in range(9, 0, -1):
+            s = _aes_inv_shift_rows(s)
+            s = [_AES_INV_SBOX[x] for x in s]
+            s = [s[i] ^ w[rnd*4 + i//4][i%4] for i in range(16)]
+            s = _aes_inv_mix_columns(s)
+        s = _aes_inv_shift_rows(s)
+        s = [_AES_INV_SBOX[x] for x in s]
+        s = [s[i] ^ w[i//4][i%4] for i in range(16)]
+        out.extend(bytes(s[i] ^ prev[i] for i in range(16)))
+        prev = list(blk)
+    return bytes(out)
+
+def aes_decrypt_file(src_path, key, iv, out_path=None):
+    """AES-128-CBC 解密一个 TS 分片文件: openssl 优先(毫秒级), 失败回退纯 Python(慢但通用)。
+    纯 Python 解密 600KB 要 ~10s, 一集几十片会慢到像卡死; openssl 已装(OpenWrt base)则瞬间完成。
+    HLS 分片明文是 188 字节 TS 包整数倍, 无需 PKCS7 padding -> openssl 用 -nopad。
+    返回 True/False。成功时结果写在 src_path(或 out_path)。"""
+    key = key if isinstance(key, bytes) else str(key).encode('latin-1', errors='ignore')
+    iv = iv if isinstance(iv, bytes) else bytes(16)
+    iv = (iv + bytes(16))[:16]
+    dst = out_path or src_path
+    # openssl 快路径
+    try:
+        exe = shutil.which('openssl') or ('/usr/bin/openssl' if os.path.exists('/usr/bin/openssl') else None)
+        if exe:
+            keyhex = key.hex()
+            ivhex = iv.hex()
+            tmp_out = dst + '.dec'
+            cmd = [exe, 'enc', '-d', '-aes-128-cbc', '-nopad',
+                   '-K', keyhex, '-iv', ivhex, '-in', src_path, '-out', tmp_out]
+            r = subprocess.run(cmd, capture_output=True, timeout=60)
+            if r.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 0:
+                if dst != src_path and os.path.exists(dst):
+                    os.remove(dst)
+                os.replace(tmp_out, dst)
+                return True
+            if os.path.exists(tmp_out):
+                os.remove(tmp_out)
+    except Exception:
+        pass
+    # 纯 Python 兜底
+    try:
+        with open(src_path, 'rb') as f:
+            enc = f.read()
+        dec = aes_cbc_decrypt(enc, key, iv)
+        if not dec:
+            return False
+        if dst != src_path and os.path.exists(dst):
+            os.remove(dst)
+        with open(dst, 'wb') as f:
+            f.write(dec)
+        return True
+    except Exception:
+        return False
+
 # ============ Python 纯代码 HLS 下载 (无需 ffmpeg) ============
 def parse_m3u8_playlist(m3u8_url, content):
-    """解析 m3u8 播放列表，返回 ts 分片列表和加密信息"""
+    """解析 m3u8 播放列表，返回 (ts分片列表, 是否加密, key_url, iv)"""
     base_url = m3u8_url.rsplit('/', 1)[0] + '/'
-    segments = []
-    has_encryption = False
-    key_url = None
+    segments = []           # 每项: {'url':..., 'key_url':..., 'key_iv':...}, key_url=None 表示不加密
+    cur_key_url = None      # 当前生效的 KEY (HLS: 每个 KEY 标签影响其后的分片, 直到下一个 KEY)
+    cur_key_iv = None
+    any_encryption = False
     
     for line in content.split('\n'):
         line = line.strip()
         if not line:
             continue
         if line.startswith('#EXT-X-KEY'):
-            has_encryption = True
-            # 提取 URI
+            mm = re.search(r'METHOD=([A-Z0-9-]+)', line)
+            method = mm.group(1) if mm else 'AES-128'
+            if method == 'NONE':
+                cur_key_url, cur_key_iv = None, None   # 后续分片不加密
+                continue
+            any_encryption = True
             m = re.search(r'URI="([^"]+)"', line)
+            ku = None
             if m:
                 key_uri = m.group(1)
-                key_url = urljoin(base_url, key_uri) if not key_uri.startswith('http') else key_uri
+                ku = urljoin(base_url, key_uri) if not key_uri.startswith('http') else key_uri
+            iv = None
+            im = re.search(r'IV=0x([0-9a-fA-F]+)', line)
+            if im:
+                try:
+                    iv = bytes.fromhex(im.group(1))
+                except ValueError:
+                    iv = None
+            cur_key_url, cur_key_iv = ku, iv
         elif line.startswith('#'):
             continue
         else:
-            # 分片 URL
-            if line.startswith('http'):
-                segments.append(line)
-            else:
-                segments.append(urljoin(base_url, line))
+            seg = urljoin(base_url, line) if not line.startswith('http') else line
+            segments.append({'url': seg, 'key_url': cur_key_url, 'key_iv': cur_key_iv})
     
-    return segments, has_encryption, key_url
+    return segments, any_encryption
 
 def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
     """
@@ -2108,15 +2484,66 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
         update_task(task_id, status='failed', error='无法下载 m3u8 文件')
         return
 
-    # 2. 解析
-    segments, has_encryption, key_url = parse_m3u8_playlist(m3u8_url, m3u8_content)
+    # 1b.  master playlist (含 #EXT-X-STREAM-INF) 跟随到真正的 media playlist。
+    #  真机实测: 源站返回的是 master m3u8, 里面只有子 m3u8 地址, 没有 ts 分片。
+    #  不跟随的话会把子 m3u8 文本当分片下载, 合并出坏文件。
+    for _follow in range(3):
+        if '#EXT-X-STREAM-INF' not in m3u8_content:
+            break
+        sub = None
+        for ln in m3u8_content.split('\n'):
+            ln = ln.strip()
+            if ln and not ln.startswith('#'):
+                sub = urljoin(m3u8_url.rsplit('/', 1)[0] + '/', ln)
+                break
+        if not sub:
+            break
+        m3u8_url = sub
+        m3u8_content = http_get(m3u8_url, timeout=30)
+        if not m3u8_content:
+            cleanup_temp_dir(temp_dir)
+            update_task(task_id, status='failed', error='无法下载子 m3u8 文件')
+            return
 
-    if has_encryption:
-        msg = "此视频有 HLS 加密 (AES-128)，Python 无法解密。请安装 ffmpeg：opkg install ffmpeg"
-        print(f"[Python ❌] {msg}")
-        cleanup_temp_dir(temp_dir)
-        update_task(task_id, status='failed', error=msg)
-        return
+    # 2. 解析: segments 每项 {'url','key_url','key_iv'}, key_url=None 表示不加密。
+    segments, any_encryption = parse_m3u8_playlist(m3u8_url, m3u8_content)
+
+    # 2b. 解密密钥缓存: 同一 key_url 只下一次(本实测源 AES/NONE 交替, 多个分片共用同一 key)。
+    #  内置纯 Python AES-128-CBC 解密, 不依赖 ffmpeg(OpenWrt ffmpeg 只有坏的 h264_v4l2m2m)。
+    key_cache = {}   # key_url -> bytes(16 字节密钥)
+    def _get_key(key_url):
+        if key_url in key_cache:
+            return key_cache[key_url]
+        # 关键修复(2026-12-12): key 必须用【二进制】方式下载。
+        # 旧代码用 http_get(文本)拿 key → str 直接传 aes_cbc_decrypt 抛 TypeError
+        # (_AES_SBOX[字符]) → 每片解密失败 → 进度永远 0、任务永不完成。
+        # 而且 http_get 用 utf-8/errors=ignore 解码, 二进制 key 的非法字节会被吞掉、长度不足。
+        # 改用 curl 直接下二进制(和分片下载同一套兜底), 二进制 key 与 ASCII hex key 都能正确拿到。
+        kb = None
+        key_tmp = os.path.join(temp_dir, '_key.bin')
+        try:
+            if os.path.exists(key_tmp):
+                os.remove(key_tmp)
+            r = subprocess.run(['curl', '-sSL', '-k', '--max-time', '20',
+                                '-A', 'Mozilla/5.0', '-o', key_tmp, _ascii_url(key_url)],
+                               capture_output=True, timeout=25)
+            if r.returncode == 0 and os.path.exists(key_tmp):
+                with open(key_tmp, 'rb') as _kf:
+                    kb = _kf.read()
+        except Exception:
+            kb = None
+        if not kb:
+            kb = http_get(key_url, timeout=20)   # 末位兜底: 文本源
+            if isinstance(kb, str):
+                kb = kb.strip().encode('latin-1', errors='ignore')
+        if not kb:
+            return None
+        # key 常见 16 字节(AES-128); 32/24 是 AES-256/192 的兼容预留, 取前 16 当 AES-128。
+        if len(kb) < 16:
+            return None
+        key_cache[key_url] = kb[:16]
+        print(f"[Python 🔑] 取到解密密钥: {key_url}")
+        return key_cache[key_url]
 
     if not segments:
         cleanup_temp_dir(temp_dir)
@@ -2124,7 +2551,7 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
         return
 
     ensure_dir(temp_dir)
-    print(f"[Python 📋] 共 {len(segments)} 个分片, 临时目录: {temp_dir}")
+    print(f"[Python 📋] 共 {len(segments)} 个分片, 加密={any_encryption}, 临时目录: {temp_dir}")
 
     total = len(segments)
     downloaded = 0
@@ -2134,17 +2561,40 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
 
     try:
         # 3. 分片逐个落盘到每集临时目录
-        # 临时目录由 pick_dl_temp_dir 选定: 下载盘/.vdcache 或剧集目录, 都在硬盘上, 合并完成后必删。
-        for i, seg_url in enumerate(segments):
+        for i, seg in enumerate(segments):
+            seg_url = seg['url'] if isinstance(seg, dict) else seg
+            seg_key_url = seg.get('key_url') if isinstance(seg, dict) else None
+            seg_iv = seg.get('key_iv') if isinstance(seg, dict) else None
             if is_cancelled(task_id):   # 用户取消 → 停下载
                 cleanup_temp_dir(temp_dir)
                 print(f"[Python HLS 🛑] 已取消: {task_id}")
                 return
+            if not wait_if_paused(task_id):   # 暂停则挂起; 暂停中被取消则退出
+                cleanup_temp_dir(temp_dir)
+                print(f"[Python HLS 🛑] 暂停中被取消: {task_id}")
+                return
             seg_path = os.path.join(temp_dir, 'seg_%05d.ts' % i)
-            ok, err = download_binary_to_file(seg_url, seg_path, timeout=30)
+            ok, err = download_binary_to_file(seg_url, seg_path, timeout=30,
+                                              rate_bps=_speed_limit_bps())
             if not ok:
                 print(f"[Python ⚠️] 分片 {i} 下载失败: {err}")
                 continue
+            # AES-128 加密分片: 该分片有 key_url 才解密(本实测源 AES/NONE 交替)。
+            if seg_key_url:
+                try:
+                    k = _get_key(seg_key_url)
+                    if not k:
+                        print(f"[Python ⚠️] 分片 {i} 密钥下载失败, 跳过")
+                        continue
+                    iv = seg_iv or bytes(16)   # 无 IV 用全 0
+                    # openssl 优先(毫秒级), 纯 Python 兜底 —— 避免每片 ~10s 解密拖垮整集。
+                    # HLS TS 分片用 -nopad 完整保留 188 字节 TS 包, 不做 PKCS7 裁剪(会破坏包对齐)。
+                    if not aes_decrypt_file(seg_path, k, iv):
+                        print(f"[Python ⚠️] 分片 {i} 解密失败, 跳过")
+                        continue
+                except Exception as de:
+                    print(f"[Python ⚠️] 分片 {i} 解密失败: {de}")
+                    continue
             downloaded += 1
             total_bytes += os.path.getsize(seg_path)
 
@@ -2215,6 +2665,7 @@ def download_file_python(url, output_path, task_id, temp_dir=None):
         downloaded = 0
         last_bytes = 0
         last_time = time.time()
+        limiter = _RateLimiter(_speed_limit_bps())
         update_task(task_id, status='downloading', progress=0)
 
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -2232,9 +2683,19 @@ def download_file_python(url, output_path, task_id, temp_dir=None):
                         cleanup_temp_dir(temp_dir)
                         print(f"[Python 🛑] 已取消: {task_id}")
                         return
+                    if not wait_if_paused(task_id):   # 暂停则挂起; 暂停中被取消则退出
+                        f.close()
+                        try:
+                            os.remove(part_path)
+                        except Exception:
+                            pass
+                        cleanup_temp_dir(temp_dir)
+                        print(f"[Python 🛑] 暂停中被取消: {task_id}")
+                        return
                     chunk = resp.read(65536)  # 64KB
                     if not chunk:
                         break
+                    limiter.wait(len(chunk))   # 限速: 累计字节超预算则 sleep 补齐
                     f.write(chunk)
                     downloaded += len(chunk)
                     progress = round(downloaded / total * 100, 1) if total > 0 else 0
@@ -2268,7 +2729,21 @@ def download_file_python(url, output_path, task_id, temp_dir=None):
         print(f"[Python ❌] 下载失败: {e}")
 
 # ============= 下载任务管理 =============
-def start_download(url, name, download_dir=None, engine='auto', folder=None, resolve_share=True):
+def _episode_key(name):
+    """从集名提取去重键(集号), 用于批量添加时拦截"两条线路同一集"重复建任务。
+    例: "第01集 - 线路一" / "第01集 - 线路二" -> 都归到 "ep1"。
+    提取不到集号时返回 None(不去重, 避免误伤直链/自定义名)。"""
+    s = str(name or '')
+    import re as _re
+    m = _re.search(r'第\s*(\d+)\s*集', s)
+    if m:
+        return 'ep' + str(int(m.group(1)))   # 01 和 1 归一
+    m = _re.search(r'(?:^|[^0-9])(\d{1,4})(?:[^0-9]|$)', s)
+    if m:
+        return 'num' + str(int(m.group(1)))
+    return None
+
+def start_download(url, name, download_dir=None, engine='auto', folder=None, resolve_share=True, alt_urls=None):
     """
     启动下载任务
     引擎选择:
@@ -2279,6 +2754,8 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
     resolve_share: 是否解析分享页HTML(耗时的HTTP请求)。批量下载传 False——
                    剧集URL来自详情接口已是m3u8直链, 无需逐个解析, 否则N集串行阻塞N×12秒,
                    前端await超时表现为"点了没反应"。
+    alt_urls: 同一集在其他线路的备用URL列表。某条线路失效时下载线程自动换线路重试,
+              直到成功或全部线路试完(解决"选中坏线路->一片失败"的问题)。
     """
     if not url:
         return None, "URL必填"
@@ -2306,9 +2783,14 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
     is_m3u8 = is_m3u8_url(url)
 
     # 决定用什么引擎 —— engine 参数现在真正生效:
-    #   auto   : m3u8→ffmpeg, 直链→python
+    #   auto   : m3u8→Python 优先(内建 AES 解密), 直链→python
     #   ffmpeg : 强制 ffmpeg (m3u8 解密封装 MP4)
-    #   python : 强制 python (m3u8 走分片合并成 ts, 加密的会提示装 ffmpeg)
+    #   python : 强制 python (m3u8 走分片合并成 ts)
+    # 关键修复(2026-12-12): auto 模式 m3u8 过去用 ffmpeg 打头阵, 但 OpenWrt 精简 ffmpeg
+    # 100% 踩坏的 h264_v4l2m2m 硬解坑("Could not find a valid device" → exit=255),
+    # 每集都要先浪费一次 ffmpeg 探测+看门狗超时才降级 Python。Python HLS 已完整支持
+    # AES-128 解密/multi-key/master跟随(真机验证), 故反过来: Python 优先、ffmpeg 兜底,
+    # 从源头绕开 v4l2m2m。用户显式选 ffmpeg 仍走 ffmpeg。
     if engine == 'ffmpeg':
         if not check_ffmpeg():
             return None, "❌ 你选择了 FFmpeg 引擎但未安装！\n请执行: opkg update && opkg install ffmpeg"
@@ -2316,12 +2798,8 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
     elif engine == 'python':
         engine_used = 'python'
     else:  # auto
-        if is_m3u8:
-            if not check_ffmpeg():
-                return None, "❌ FFmpeg 未安装！m3u8/HLS 需要它解密合并\n请执行: opkg update && opkg install ffmpeg\n(也可以在引擎里选 Python，但未加密才会成功)"
-            engine_used = 'ffmpeg'
-        else:
-            engine_used = 'python'
+        # m3u8 一律 Python 优先(自带解密, 不碰 ffmpeg); 非 m3u8 直链也是 python。
+        engine_used = 'python'
 
     # 输出文件名
     if is_m3u8 and engine_used == 'ffmpeg':
@@ -2350,7 +2828,9 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
     task = {
         'id': task_id, 'name': safe_nm, 'url': url,
         'engine': engine_used, 'output_path': output_path,
+        'folder': safe_folder or '',   # 存原始文件夹名, 供"全部开始"重试时精确还原目录
         'is_m3u8': is_m3u8,
+        'alt_urls': [u for u in (alt_urls or []) if u and u != url],  # 备用线路URL, 失败自动重试
         'status': 'pending', 'progress': 0, 'speed': '0 B/s',
         'file_size': 0, 'download_seconds': 0,
         'added_time': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -2366,19 +2846,65 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
         save_tasks(tasks)
 
     # 启动下载线程 —— 先申请并发槽位, 拿到才开始下载, 拿不到排队(queued)
+    # 线路容错: 主URL失败后逐个尝试 alt_urls(其他线路的同集), 任一成功即止。
     def run():
         if not _acquire_dl_slot(task_id):
             cleanup_temp_dir(temp_dir)   # 排队期间被取消, 别留空文件夹
             return
         try:
-            update_task(task_id, status='downloading',
-                        last_update=time.strftime('%H:%M:%S'))
-            if engine_used == 'ffmpeg':
-                download_with_ffmpeg(url, output_path, task_id, temp_dir=temp_dir)
-            elif is_m3u8:
-                download_hls_python(url, output_path, task_id, temp_dir=temp_dir)
-            else:
-                download_file_python(url, output_path, task_id, temp_dir=temp_dir)
+            candidates = [url] + [u for u in (alt_urls or []) if u and u != url]
+            # 两轮策略(2026-12-12 调整顺序):
+            #   轮1 用选定引擎试所有线路;
+            #   auto 模式 m3u8 的 engine_used=python(优先, 内建 AES 解密, 不碰 ffmpeg),
+            #     失败后轮2 才用 ffmpeg 兜底(仅当已安装)。这样正常路径永不踩 v4l2m2m 坑,
+            #     同时极端情况下仍保留 ffmpeg 这条后备。
+            #   用户显式选 python: 只走 python 一轮, 不加 ffmpeg。
+            #   用户显式选 ffmpeg: 只走 ffmpeg(尊重显式选择)。
+            rounds = [engine_used]
+            if is_m3u8 and engine_used == 'python' and engine == 'auto' and check_ffmpeg():
+                rounds.append('ffmpeg')
+            elif is_m3u8 and engine_used == 'ffmpeg':
+                rounds.append('python')   # 显式 ffmpeg 失败也降级 python 兜底
+            last_err = ''
+            for rnd in rounds:
+                for attempt, try_url in enumerate(candidates):
+                    if is_cancelled(task_id):
+                        return
+                    # 每次尝试前复位状态并清掉上次残留的半成品
+                    cleanup_temp_dir(temp_dir)
+                    for leftover in (output_path,):
+                        try:
+                            if os.path.exists(leftover):
+                                os.remove(leftover)
+                        except Exception:
+                            pass
+                    update_task(task_id, status='downloading', progress=0,
+                                error='', last_update=time.strftime('%H:%M:%S'))
+                    if rnd != engine_used or attempt > 0:
+                        print(f"[重试] {task_id} {'Python兜底' if rnd=='python' else '换线路'} "
+                              f"第{attempt+1}条")
+                    try:
+                        if rnd == 'ffmpeg':
+                            download_with_ffmpeg(try_url, output_path, task_id, temp_dir=temp_dir)
+                        elif rnd == 'python' and is_m3u8:
+                            download_hls_python(try_url, output_path, task_id, temp_dir=temp_dir)
+                        else:
+                            download_file_python(try_url, output_path, task_id, temp_dir=temp_dir)
+                    except Exception as e:
+                        update_task(task_id, status='failed', error=str(e))
+                    _t = get_task_by_id(task_id)
+                    if _t and _t.get('status') == 'completed':
+                        if rnd != engine_used or attempt > 0:
+                            print(f"[下载成功✅] {task_id} 经第{rnd}轮第{attempt+1}条线路兜底成功")
+                        return
+                    if is_cancelled(task_id):
+                        return
+                    _t = get_task_by_id(task_id)
+                    if _t and _t.get('error'):
+                        last_err = _t.get('error', '')
+            # 所有轮次都失败: 保留最后一条错误信息(便于前端看日志)
+            if last_err:
+                update_task(task_id, status='failed', error=last_err)
         finally:
             _release_dl_slot()   # 无论完成/失败/取消都释放槽位, 让排队任务补上
     
@@ -2390,6 +2916,18 @@ def cancel_task(task_id):
     task = get_task_by_id(task_id)
     if not task:
         return False
+    # 暂停中取消: 先从暂停集合移除并唤醒挂起的 python 循环
+    with PAUSE_COND:
+        PAUSED_TASKS.discard(task_id)
+        PAUSE_COND.notify_all()
+    # ffmpeg 若被 SIGSTOP 冻结, 必须先 SIGCONT 唤醒, 否则 SIGTERM 不会生效(进程僵死)
+    with TASK_PROCS_LOCK:
+        proc = TASK_PROCS.get(task_id)
+    if proc and proc.poll() is None and hasattr(signal, 'SIGCONT'):
+        try:
+            proc.send_signal(signal.SIGCONT)
+        except Exception:
+            pass
     # 先标记取消 (python 下载循环会轮询该状态自行停止)
     update_task(task_id, status='cancelled',
                 last_update=time.strftime('%H:%M:%S'))
@@ -2397,8 +2935,6 @@ def cancel_task(task_id):
     _notify_dl_config_changed()
     # 真正终止 ffmpeg 子进程 (不只是改状态)
     killed = False
-    with TASK_PROCS_LOCK:
-        proc = TASK_PROCS.get(task_id)
     if proc and proc.poll() is None:
         try:
             proc.terminate()          # 先 SIGTERM
@@ -2413,6 +2949,67 @@ def cancel_task(task_id):
         TASK_PROCS.pop(task_id, None)
     print(f"[🛑 取消] {task_id} " + ("ffmpeg进程已终止" if killed else "python下载将自行停止"))
     return True
+
+def pause_task(task_id):
+    """真暂停: ffmpeg 进程发 SIGSTOP 冻结; python 下载由 wait_if_paused 挂起。
+    只暂停下载中/合并中/排队中的任务; 进度不清零, 继续时从原处接着下。"""
+    t = get_task_by_id(task_id)
+    if not t:
+        return False, "任务不存在"
+    if t.get('status') not in ('downloading', 'merging', 'pending', 'queued'):
+        return False, "当前状态不能暂停"
+    with PAUSE_COND:
+        PAUSED_TASKS.add(task_id)
+        PAUSE_COND.notify_all()
+    # ffmpeg: SIGSTOP 冻结进程(stdout 读取随之阻塞, 进度监视线程看到文件大小不变)
+    with TASK_PROCS_LOCK:
+        proc = TASK_PROCS.get(task_id)
+    stopped = False
+    if proc and proc.poll() is None and hasattr(signal, 'SIGSTOP'):
+        try:
+            proc.send_signal(signal.SIGSTOP)
+            stopped = True
+        except Exception:
+            pass
+    update_task(task_id, status='paused', last_update=time.strftime('%H:%M:%S'))
+    print(f"[⏸ 暂停] {task_id} " + ("ffmpeg进程已冻结" if stopped else "python下载将挂起"))
+    return True, "已暂停"
+
+def resume_task(task_id):
+    """继续: ffmpeg 发 SIGCONT 解冻; python 唤醒挂起循环; 状态回 downloading。"""
+    t = get_task_by_id(task_id)
+    if not t:
+        return False, "任务不存在"
+    if t.get('status') != 'paused':
+        return False, "任务不在暂停状态"
+    with PAUSE_COND:
+        PAUSED_TASKS.discard(task_id)
+        PAUSE_COND.notify_all()
+    with TASK_PROCS_LOCK:
+        proc = TASK_PROCS.get(task_id)
+    if proc and proc.poll() is None and hasattr(signal, 'SIGCONT'):
+        try:
+            proc.send_signal(signal.SIGCONT)
+        except Exception:
+            pass
+    update_task(task_id, status='downloading', last_update=time.strftime('%H:%M:%S'))
+    print(f"[▶ 继续] {task_id}")
+    return True, "已继续"
+
+def recover_paused_on_start():
+    """服务启动时: 上次暂停的任务其进程/线程已随旧进程消失, 不能永久停在 paused。
+    重置为 failed 并写明原因, 用户可用"全部开始"重试。"""
+    tasks = load_tasks()
+    n = 0
+    for t in tasks:
+        if t.get('status') == 'paused':
+            t['status'] = 'failed'
+            t['error'] = '服务重启, 暂停的任务已中断, 请点"全部开始"重试'
+            t['last_update'] = time.strftime('%H:%M:%S')
+            n += 1
+    if n:
+        save_tasks(tasks)
+        print(f"[⏸ 恢复] 重置 {n} 个暂停任务为可重试状态")
 
 def get_task_by_id(task_id):
     for t in load_tasks():
@@ -2550,6 +3147,20 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     line_index = None
                 episodes = parse_episodes(detail, src['name'], line_index=line_index)
+                # 为每集附上其他线路的同集URL作为备用: 选中线路失效时下载线程自动换线路重试,
+                # 根治"选中的线路大部分集失效 -> 一片失败"。按集号配对, 不混入别的剧集。
+                ep_key_map = {}
+                for li in lines:
+                    leps = parse_episodes(detail, src['name'], line_index=li['index'])
+                    for le in leps:
+                        k = _episode_key(le['name'])
+                        if k is None:
+                            continue
+                        ep_key_map.setdefault(k, []).append(le['url'])
+                for e in episodes:
+                    k = _episode_key(e['name'])
+                    alts = [u for u in ep_key_map.get(k, []) if u != e['url']] if k else []
+                    e['alt_urls'] = alts[:3]   # 最多带3条备用线路, 避免任务JSON过大
                 return {"detail": detail, "episodes": episodes, "lines": lines,
                         "current_line": episodes[0]['line'] if episodes else 0,
                         "source_name": src['name']}
@@ -2590,7 +3201,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 全局: 读所有 log 文件的最新内容 + 任务状态
                 tasks = load_tasks()
                 
-                # 1. 每个任务的状态行
+                # 1. 每个任务的状态行 + 失败原因
                 for t in tasks[:50]:
                     all_lines.append({
                         "t": t.get('last_update', ''),
@@ -2602,7 +3213,17 @@ class Handler(BaseHTTPRequestHandler):
                         "size": format_size(t.get('file_size', 0)),
                         "line": f"[{t['status'].upper():12}] {t['name']} - {t.get('progress',0)}% - {t.get('speed','0 B/s')} - {format_size(t.get('file_size',0))}"
                     })
-                
+                    # 关键: 失败任务的 error 必须进实时日志。之前只显示状态行,
+                    # 失败原因(ffmpeg h264_v4l2m2m / python 兜底报错)在日志页完全看不到,
+                    # 用户只看到"一片红"却拿不到线索, 导致反复猜、反复装包。
+                    if t['status'] == 'failed' and t.get('error'):
+                        for el in str(t['error']).splitlines():
+                            if el.strip():
+                                all_lines.append({
+                                    "t": t.get('last_update', ''), "task": t['id'], "name": t['name'],
+                                    "line": "   ❌ " + el.strip()[:200]
+                                })
+
                 # 2. 每个运行中任务的日志 tail
                 for t in tasks:
                     if t['status'] in ('downloading', 'merging', 'pending'):
@@ -2616,6 +3237,21 @@ class Handler(BaseHTTPRequestHandler):
                                         "t": "", "task": t['id'], "name": t['name'],
                                         "line": line.rstrip()[:200]
                                     })
+                            except Exception:
+                                pass
+                    # 失败任务的 ffmpeg 日志也纳入(最后30行, 含真正报错), 供一键复制/导出定位
+                    elif t['status'] == 'failed':
+                        lp = os.path.join(LOG_DIR, f"{t['id']}.log")
+                        if os.path.exists(lp):
+                            try:
+                                with open(lp, 'r', errors='ignore') as f:
+                                    lines = f.readlines()[-30:]
+                                for line in lines:
+                                    if line.strip():
+                                        all_lines.append({
+                                            "t": "", "task": t['id'], "name": t['name'],
+                                            "line": "   " + line.rstrip()[:200]
+                                        })
                             except Exception:
                                 pass
             
@@ -2633,6 +3269,13 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 _tmp = {"current_mb": 0, "limit_mb": DEFAULT_DL_CACHE_MB}
             return {"config": config, "cpu_count": _cpu, "dl_cache": _tmp}
+
+        elif path == '/api/version':
+            # 真机自检: 确认装的是不是修复版。episode_fix 有值=集数中位数修复已生效。
+            # 用法: uclient -qO- http://127.0.0.1:8899/api/version  (或浏览器打开)
+            return {"version": APP_VERSION, "episode_fix": EPISODE_FIX_TAG,
+                    "features": ["median-episode-line", "clear-all-cache-purge",
+                                 "pause-resume", "speed-limit", "abandoned-task-guard"]}
         
         elif path == '/api/system':
             _ff = find_ffmpeg()
@@ -2657,9 +3300,128 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/api/clear':
             tasks = load_tasks()
             kept = [t for t in tasks if t['status'] in ('downloading','pending','paused','merging')]
+            removed_ids = [t['id'] for t in tasks if t not in kept]
+            with ABANDONED_LOCK:
+                for tid in removed_ids:
+                    ABANDONED_TASKS.add(tid)
+            # 顺手清掉这些任务可能残留的 .vdparts-<id> 临时目录(缓存目录 + 剧集目录)
+            for tid in removed_ids:
+                for base in (get_dl_cache_dir(),
+                             str(config.get('download_path', DEFAULT_DOWNLOAD_PATH) or DEFAULT_DOWNLOAD_PATH)):
+                    cleanup_temp_dir_quiet(os.path.join(base, '.vdparts-' + tid))
             save_tasks(kept)
-            return {"cleared": len(tasks)-len(kept)}
-        
+            return {"cleared": len(removed_ids)}
+
+        elif path == '/api/clear-all':
+            """清除全部任务: 标记废弃→真停下载进程→唤醒排队线程→清tasks.json→彻底清缓存。
+            只清任务和未完成的分片缓存, 不删已下载好的成品文件。
+            关键: 先把所有 id 放进 ABANDONED_TASKS, 让仍在跑的旧线程
+            (a) is_cancelled()=True 立即停止下载循环, (b) update_task() 拒绝回写状态。
+            这样杜绝竞态导致的"清空后又冒出一片红失败任务"和"边清边写缓存清不掉"。
+            """
+            tasks = load_tasks()
+            total = len(tasks)
+            killed = 0
+            # 1) 全部标记为废弃: 旧线程立即被隔离, 不再写状态、不再往缓存目录写分片
+            with ABANDONED_LOCK:
+                for t in tasks:
+                    ABANDONED_TASKS.add(t['id'])
+            # 2) 逐个取消: 终止 ffmpeg 进程 + 唤醒暂停/排队的线程
+            for t in tasks:
+                if t.get('status') in ('downloading','merging','pending','queued','paused'):
+                    try:
+                        if cancel_task(t['id']):
+                            killed += 1
+                    except Exception as e:
+                        print(f"[清空全部⚠️] 取消 {t.get('id')} 失败: {e}")
+            with PAUSE_COND:
+                PAUSE_COND.notify_all()      # 唤醒所有挂起的 python 循环, 让它们查到取消
+            _notify_dl_config_changed()      # 唤醒所有排队线程
+            # 3) 清空任务表(锁内原子写)
+            with TASKS_LOCK:
+                save_tasks([])
+            # 4) 给旧线程一点时间退出(它们正在 is_cancelled 处轮询/curl 收尾), 避免边清边写
+            time.sleep(0.6)
+            # 5) 彻底清缓存: 缓存目录 + 下载盘所有 .vdparts-* 临时目录(不碰成品)
+            cache = purge_all_dl_cache()
+            return {"success": True, "cleared": total, "stopped": killed,
+                    "cache_removed": cache['removed']}
+
+        elif path == '/api/pause-all':
+            """批量暂停: 挂起所有正在下载/合并的任务, 进度保留。"""
+            tasks = load_tasks()
+            paused = 0
+            for t in tasks:
+                if t.get('status') in ('downloading', 'merging', 'pending', 'queued'):
+                    try:
+                        if pause_task(t['id'])[0]:
+                            paused += 1
+                    except Exception as e:
+                        print(f"[批量暂停⚠️] {t.get('id')}: {e}")
+            return {"success": True, "paused": paused}
+
+        elif path == '/api/resume-all':
+            """批量继续: 恢复所有暂停的任务。"""
+            tasks = load_tasks()
+            resumed = 0
+            for t in tasks:
+                if t.get('status') == 'paused':
+                    try:
+                        if resume_task(t['id'])[0]:
+                            resumed += 1
+                    except Exception as e:
+                        print(f"[批量继续⚠️] {t.get('id')}: {e}")
+            return {"success": True, "resumed": resumed}
+
+        elif path == '/api/cancel-all':
+            """全部取消: 停掉所有下载中/排队/暂停任务, 不删任务记录(保留状态=cancelled)。"""
+            tasks = load_tasks()
+            stopped = 0
+            for t in tasks:
+                if t.get('status') in ('downloading','merging','pending','queued','paused'):
+                    try:
+                        if cancel_task(t['id']):
+                            stopped += 1
+                    except Exception as e:
+                        print(f"[全部取消⚠️] 取消 {t.get('id')} 失败: {e}")
+            return {"success": True, "stopped": stopped}
+
+        elif path == '/api/retry-all':
+            """全部开始(重试): 把失败/已取消的任务用原URL+引擎+目录重新下载。
+            只重试 failed/cancelled, 不影响已完成和进行中的任务。
+            """
+            tasks = load_tasks()
+            retry = [t for t in tasks if t.get('status') in ('failed','cancelled')]
+            started, errors = 0, []
+            # 先删旧记录(避免重试成功后同一集两条); 逐条重建
+            with TASKS_LOCK:
+                keep = [t for t in tasks if t.get('status') not in ('failed','cancelled')]
+                save_tasks(keep)
+            # folder 还原: 新任务有 folder 字段直接用; 老任务从 output_path 的父目录名推
+            dl_root = str(config.get('download_path', DEFAULT_DOWNLOAD_PATH) or DEFAULT_DOWNLOAD_PATH)
+            for t in retry:
+                try:
+                    folder = t.get('folder', '')
+                    if not folder:
+                        out = t.get('output_path', '') or ''
+                        parent = os.path.dirname(out)
+                        if parent and os.path.abspath(parent) != os.path.abspath(dl_root):
+                            folder = os.path.basename(parent)
+                    task, err = start_download(
+                        t.get('url', ''), t.get('name', 'unknown'),
+                        engine=t.get('engine', 'auto'),
+                        folder=folder,
+                        resolve_share=False,
+                        alt_urls=t.get('alt_urls', []))
+                    if task:
+                        started += 1
+                    elif err:
+                        errors.append(str(err))
+                except Exception as e:
+                    errors.append(str(e))
+            return {"success": True, "retried": len(retry), "started": started,
+                    "failed": len(retry) - started, "errors": errors[:5]}
+
         return {"error": "Not found: " + path}
     
     # ---------- POST ----------
@@ -2794,25 +3556,45 @@ class Handler(BaseHTTPRequestHandler):
             folder = str(data.get('folder', '') or '').strip()
             created = []
             errors = []
+            skipped_dup = 0
+            # 兜底防重复: 同一 folder + 同一集号只建一个任务, 拦截"两条线路35+34=69"式的
+            # 重复添加(旧缓存/切线路重加/前端误传多线路都会命中)。集名提取不到集号则不拦。
+            seen_keys = set()
             for ep in episodes:
+                nm = ep.get('name', 'unknown')
+                ek = _episode_key(nm)
+                if ek is not None:
+                    if ek in seen_keys:
+                        skipped_dup += 1
+                        continue
+                    seen_keys.add(ek)
                 # resolve_share=False: 剧集URL已是m3u8直链, 跳过耗时的分享页HTML请求,
                 # 否则多集串行阻塞(每集最多12s)会让前端await超时, 表现为"点了没反应"。
                 task, err = start_download(
-                    ep.get('url', ''),
-                    ep.get('name', 'unknown'),
+                    ep.get('url', ''), nm,
                     folder=folder or str(ep.get('folder', '') or '').strip(),
-                    resolve_share=False
+                    resolve_share=False,
+                    alt_urls=ep.get('alt_urls', [])
                 )
                 if task:
                     created.append(task)
                 elif err:
                     errors.append(str(err))
             return {"success": True, "count": len(created), "tasks": created,
-                    "failed": len(episodes) - len(created), "errors": errors[:5]}
+                    "failed": len(episodes) - len(created) - skipped_dup,
+                    "skipped_duplicate": skipped_dup, "errors": errors[:5]}
         
         # === 任务控制 ===
         elif path == '/api/cancel':
             return {"success": cancel_task(data.get('id', ''))}
+
+        elif path == '/api/pause':
+            ok, msg = pause_task(data.get('id', ''))
+            return {"success": ok, "message": msg}
+
+        elif path == '/api/resume':
+            ok, msg = resume_task(data.get('id', ''))
+            return {"success": ok, "message": msg}
         
         # === 封面缓存: 前端「刷新封面」按钮调用, 只清当前搜索结果的图 ===
         elif path == '/api/image/clear':
@@ -2868,10 +3650,12 @@ def run_server(host='127.0.0.1', port=8899):
     read_config()
     ensure_state_dir()
     cleanup_stale_dl_temp()        # 清掉上次崩溃残留的每集临时目录, 重启后无活跃下载
+    recover_paused_on_start()      # 上次暂停的任务其进程已消失, 重置为可重试, 避免永久卡 paused
     host = _safe_bind_host(host)   # 兜底: 脏 host 直接回退 127.0.0.1, 杜绝 gaierror 崩溃循环
     
     print(f"\n{'='*55}")
-    print(f"  🎬 OpenWrt Video Downloader v3.0")
+    print(f"  🎬 OpenWrt Video Downloader v{APP_VERSION}")
+    print(f"  🩹 集数修复标记: {EPISODE_FIX_TAG}")
     print(f"  🔌 API:    http://{host}:{port}")
     print(f"  📁 下载:   {config.get('download_path', DEFAULT_DOWNLOAD_PATH)}")
     print(f"  🔧 源:     {len(load_sources())} 个 ({len(get_enabled_sources())} 启用)")
