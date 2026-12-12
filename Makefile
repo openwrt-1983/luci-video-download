@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-video-download
 PKG_VERSION:=3.2.1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_MAINTAINER:=openwrt-1983
 PKG_LICENSE:=MIT
@@ -22,7 +22,7 @@ define Package/luci-video-download
   SUBMENU:=Applications
   TITLE:=OpenWrt Video Downloader
   URL:=https://github.com/openwrt-1983/luci-video-download
-  DEPENDS:=+python3-light +python3-urllib +python3-uuid +ffmpeg +luci-base
+  DEPENDS:=+python3-light +python3-urllib +ffmpeg +luci-base
 endef
 
 define Package/luci-video-download/description
@@ -30,6 +30,16 @@ define Package/luci-video-download/description
   FFmpeg auto m3u8 decrypt and merge to MP4.
   TVBox subscription import.
   Download to NAS/USB, playback on TV via LAN share.
+endef
+
+# 纯脚本包: 必须有这两段, 否则 SDK 用默认 Build/Compile,
+# 会去 build_dir 找不存在的 Makefile → "No targets specified and no makefile found"
+define Build/Prepare
+	$(call Build/Prepare/Default)
+endef
+
+define Build/Compile
+	:
 endef
 
 # 配置文件: 升级时保留用户修改 (官方规范: 每行一个, 列表不缩进)
@@ -58,9 +68,11 @@ define Package/luci-video-download/postinst
 #!/bin/sh
 # 镜像构建期(host)不执行, 只在真机安装时启动服务
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
-[ ! -d /mnt/sdb1/downloads ] && mkdir -p /mnt/sdb1/downloads
+[ ! -d /mnt/sdc1/downloads ] && mkdir -p /mnt/sdc1/downloads
 /etc/init.d/videodownload enable 2>/dev/null
-/etc/init.d/videodownload start 2>/dev/null
+# 升级安装: 必须 restart 才能真正加载新代码 (start 对已在跑的旧进程无效)
+# 首次安装: restart 可能失败, 用 || start 兜底
+/etc/init.d/videodownload restart 2>/dev/null || /etc/init.d/videodownload start 2>/dev/null
 exit 0
 endef
 

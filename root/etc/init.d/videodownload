@@ -13,14 +13,38 @@ start_service() {
 	}
 	
 	local api_port api_host
-	api_port=$(uci get videodownload.main.api_port 2>/dev/null || echo "8899")
-	api_host=$(uci get videodownload.main.api_host 2>/dev/null || echo "127.0.0.1")
+	# uci get 可能返回带引号/换行的脏值(历史污染), 逐个清洗: 去首尾引号和空白
+	api_port=$(uci get videodownload.main.api_port 2>/dev/null | tr -d "'\r\n " )
+	api_host=$(uci get videodownload.main.api_host 2>/dev/null | tr -d "'\r\n " )
+	[ -z "$api_port" ] && api_port="8899"
+	[ -z "$api_host" ] && api_host="127.0.0.1"
+	# 最终兜底: host 必须是干净 IPv4/localhost/域名, 否则用 127.0.0.1
+	case "$api_host" in
+		127.0.0.1|localhost) ;;
+		*[!0-9.]*) case "$api_host" in *.*) ;; *) api_host="127.0.0.1";; esac ;;
+		*) ;;
+	esac
 	local dl_path
-	dl_path=$(uci get videodownload.main.download_path 2>/dev/null || echo "/mnt/sdb1/downloads")
-	mkdir -p "$dl_path" /tmp/videodownload
+	dl_path=$(uci get videodownload.main.download_path 2>/dev/null | tr -d "'\r\n ")
+	[ -z "$dl_path" ] && dl_path="/mnt/sdc1/downloads"
+	# 标准路径不动: /etc/config 主配置、/etc/init.d 启动脚本、/usr/bin 可执行脚本、
+	# /usr/lib/lua/luci/... controller/view 都保持 OpenWrt 官方位置。
+	# 只有运行数据进 /usr/videodownload; 下载分片缓存跟随下载目录, 放下载盘/.vdcache。
+	local vd_dir=/usr/videodownload
+	mkdir -p "$dl_path" "$dl_path/.vdcache" "$vd_dir" "$vd_dir/logs" "$vd_dir/pic_cache"
+
+	# 重装恢复: 把 /usr/videodownload 写进 sysupgrade.conf, 保证 sysupgrade 刷机时源列表/任务/封面缓存被备份带回。
+	# 幂等: 已含该行就不重复写, 每次启动自愈(避免用户手动删了备份条目)。
+	local suc=/etc/sysupgrade.conf
+	[ -f "$suc" ] || touch "$suc"
+	grep -q '^/usr/videodownload$' "$suc" 2>/dev/null || echo '/usr/videodownload' >> "$suc"
 	
 	procd_open_instance
-	procd_set_param command /usr/bin/python3 /usr/bin/video_downloader.py "$api_port" "$api_host"
+	# host 固定 127.0.0.1: 后端只对本机提供 API, LuCI 经本机代理访问。
+	# 不从 UCI 动态传 host, 避免 procd 传参被脏值/转义影响 (历史 ps 显示 "8899 1")。
+	procd_set_param command /usr/bin/python3 /usr/bin/video_downloader.py "$api_port" 127.0.0.1
+	# 官方 PEP 538/540: 强制 UTF-8, 防止 C locale 下日志 emoji/中文触发编码异常
+	procd_set_param env PYTHONUTF8=1 PYTHONIOENCODING=utf8
 	procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-5}
 	procd_set_param stdout 1
 	procd_set_param stderr 1

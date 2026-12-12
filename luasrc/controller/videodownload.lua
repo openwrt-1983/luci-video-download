@@ -63,7 +63,9 @@ function api_handler()
 			tmpfile, url, tmpfile
 		)
 	else
-		cmd = string.format('curl -s --max-time 30 "%s"', url)
+		-- 搜索要并发请求多个源, 慢源可能耗 40+ 秒; 30秒会误判"后端无响应"。
+		-- 给 GET 充足超时(90秒), 与后端搜索耗时匹配。
+		cmd = string.format('curl -s --max-time 90 "%s"', url)
 	end
 
 	local result = util.exec(cmd)
@@ -71,7 +73,17 @@ function api_handler()
 		-- curl 返回空: 后端没监听 / 处理超时 / 崩了。带上诊断命令, 别只说"重启"
 		result = '{"error":"后端无响应(连接失败或处理超时)。请先看日志: logread | grep video_downloader；再查进程: ps | grep video_downloader"}'
 	end
-	http.prepare_content("application/json")
+	-- 封面代理 /api/image 返回的是二进制图片, Content-Type 不能一律 application/json,
+	-- 否则浏览器收到 JSON 头就不渲染图片(表现为封面全无)。按 URL 后缀判断图片类型。
+	local ctype = "application/json"
+	if path == "/api/image" then
+		ctype = "image/jpeg"
+		local ql = (query or ""):lower()
+		if ql:find("%.png") or ql:find("%%2epng") then ctype = "image/png"
+		elseif ql:find("%.gif") or ql:find("%%2egif") then ctype = "image/gif"
+		elseif ql:find("%.webp") or ql:find("%%2ewebp") then ctype = "image/webp" end
+	end
+	http.prepare_content(ctype)
 	http.write(result)
 end
 

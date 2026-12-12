@@ -2,7 +2,10 @@
 	local uci = require("luci.model.uci").cursor()
 	local api_port = uci:get("videodownload", "main", "api_port")
 	if not api_port or api_port == "" then api_port = "8899" end
-	local download_path = uci:get("videodownload", "main", "download_path") or "/mnt/sdb1/downloads"
+	local download_path = uci:get("videodownload", "main", "download_path") or "/mnt/sdc1/downloads"
+	-- 去掉历史遗留的外层引号 (如 ''''/mnt/sdc1/downloads''''), 只留干净裸路径
+	download_path = tostring(download_path):gsub("^['\"]+", ""):gsub("['\"]+$", "")
+	if download_path == "" then download_path = "/mnt/sdc1/downloads" end
 -%>
 <%+header%>
 <style>
@@ -77,6 +80,13 @@
 .vd-wrap .vd-btn-xs { padding: 4px 8px; font-size: 11px; }
 .vd-wrap .vd-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/* ========== 右下角统一保存栏 (仿 LuCI Save & Apply) ========== */
+.vd-wrap .vd-savebar { position: sticky; bottom: 0; z-index: 20; margin-top: 18px; padding: 14px 16px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; box-shadow: 0 -3px 12px rgba(0,0,0,0.06); }
+.vd-wrap .vd-savebar-hint { font-size: 12px; color: #6b7280; line-height: 1.6; }
+.vd-wrap .vd-savebar-hint b { color: #374151; }
+.vd-wrap .vd-savebar-btns { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.vd-wrap .vd-save-main { padding: 12px 26px; font-size: 14px; font-weight: 600; box-shadow: 0 2px 8px rgba(16,185,129,0.35); }
+
 /* ========== 输入框 ========== */
 .vd-wrap .vd-input,
 .vd-wrap .vd-select,
@@ -87,6 +97,24 @@
 .vd-wrap .vd-textarea { font-family: monospace; font-size: 12px; resize: vertical; }
 /* 下拉框明确高度/行高, 防止 LuCI 全局样式把中文选项文字压扁或截断 */
 .vd-wrap .vd-select { min-height: 42px; line-height: 20px; white-space: nowrap; }
+/* 搜索框前的匹配精度下拉条: 单独兜底, 不被 LuCI 全局 select 样式压缩中文行高 */
+.vd-wrap .vd-ratio-select {
+  width: auto !important;
+  min-width: 160px;
+  height: 42px;
+  line-height: 40px;
+  padding: 0 30px 0 12px !important;
+  font-size: 14px;
+  white-space: nowrap;
+  text-overflow: clip;
+  cursor: pointer;
+}
+.vd-wrap .vd-ratio-select option {
+  line-height: 1.6;
+  padding: 6px 10px;
+  font-size: 14px;
+  white-space: nowrap;
+}
 
 /* ========== 表格 ========== */
 .vd-wrap .vd-table { width: 100%; border-collapse: collapse; }
@@ -176,11 +204,18 @@
 .vd-wrap .vd-empty { text-align: center; padding: 50px 20px; color: #9ca3af; }
 .vd-wrap .vd-empty-icon { font-size: 56px; margin-bottom: 12px; opacity: 0.5; }
 
+/* ========== 源选择折叠 ========== */
+.vd-wrap .vd-src-fold { margin-bottom: 14px; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; padding: 10px 14px; }
+.vd-wrap .vd-src-fold > summary { cursor: pointer; font-size: 13px; color: #4b5563; font-weight: 500; list-style: none; display: flex; align-items: center; gap: 6px; user-select: none; }
+.vd-wrap .vd-src-fold > summary::-webkit-details-marker { display: none; }
+.vd-wrap .vd-src-fold > summary::before { content: '▸'; display: inline-block; font-size: 12px; color: #9ca3af; transition: transform 0.15s; }
+.vd-wrap .vd-src-fold[open] > summary::before { transform: rotate(90deg); }
+.vd-wrap .vd-src-fold[open] > summary { padding-bottom: 10px; border-bottom: 1px solid #f3f4f6; }
 /* ========== 源选择 ========== */
-.vd-wrap .vd-src-picker { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-.vd-wrap .vd-src-chip { padding: 6px 14px; border: 1px solid #e5e7eb; border-radius: 16px; cursor: pointer; font-size: 12px; transition: all 0.15s; background: #fff; }
+.vd-wrap .vd-src-picker { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; }
+.vd-wrap .vd-src-chip { padding: 6px 14px; border: 1px solid #e5e7eb; border-radius: 16px; cursor: pointer; font-size: 12px; transition: all 0.15s; background: #fff; user-select: none; }
 .vd-wrap .vd-src-chip:hover { border-color: #c7d2fe; }
-.vd-wrap .vd-src-chip.selected { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+.vd-wrap .vd-src-chip.selected { background: #3b82f6; color: #fff; border-color: #3b82f6; font-weight: 600; }
 
 /* ========== 统计 ========== */
 .vd-wrap .vd-stat-row { display: flex; gap: 16px; margin-bottom: 14px; padding: 12px 18px; background: #eff6ff; border-radius: 10px; font-size: 13px; color: #374151; flex-wrap: wrap; }
@@ -219,8 +254,8 @@
 
   <!-- Tab 导航 -->
   <div class="vd-tabs">
-    <button class="vd-tab active" onclick="vdTab('sources')">📚 源管理</button>
-    <button class="vd-tab" onclick="vdTab('search')">🔍 搜索下载</button>
+    <button class="vd-tab active" onclick="vdTab('search')">🔍 搜索下载</button>
+    <button class="vd-tab" onclick="vdTab('sources')">📚 源管理</button>
     <button class="vd-tab" onclick="vdTab('direct')">⬇️ 直链下载</button>
     <button class="vd-tab" onclick="vdTab('tasks')">📋 任务管理</button>
     <button class="vd-tab" onclick="vdTab('logs')">📊 实时日志</button>
@@ -228,7 +263,7 @@
   </div>
 
   <!-- ============ 1. 源管理 ============ -->
-  <div id="vd-tab-sources">
+  <div id="vd-tab-sources" style="display:none;">
     <div class="vd-panel">
       <h3>➕ 添加源（贴一个地址就行）</h3>
       <div class="vd-form-item" style="margin-bottom:12px;">
@@ -308,26 +343,40 @@
   </div>
 
   <!-- ============ 2. 搜索下载 ============ -->
-  <div id="vd-tab-search" style="display:none;">
+  <div id="vd-tab-search">
     <div class="vd-panel">
-      <div style="display:flex;gap:10px;margin-bottom:10px;">
-        <input type="text" class="vd-input" id="vd-search-kw" placeholder="搜索电影或电视剧，例如：流浪地球、狂飙..." onkeydown="if(event.key==='Enter')vdDoSearch()">
+      <div style="display:flex;gap:8px;margin-bottom:10px;align-items:center;flex-wrap:wrap;">
+        <input type="text" class="vd-input" id="vd-search-kw" style="flex:1;min-width:150px;max-width:320px;" placeholder="片名关键词..." onkeydown="if(event.key==='Enter')vdDoSearch()">
+        <select id="vd-match-ratio" class="vd-ratio-select" title="匹配精度：越低结果越多、越高越精准。选择后自动记住，下次搜索沿用" onchange="vdSaveMatchRatio()">
+          <option value="0">关闭过滤</option>
+          <option value="0.5">宽松 0.5</option>
+          <option value="0.6">较宽 0.6</option>
+          <option value="0.7">标准 0.7</option>
+          <option value="0.8" selected>推荐 0.8</option>
+          <option value="0.9">严格 0.9</option>
+          <option value="1">极严 1.0</option>
+        </select>
         <button class="vd-btn vd-btn-primary" onclick="vdDoSearch()">🔍 搜索</button>
+      </div>
+      <div style="margin:-4px 0 10px;font-size:11px;color:#9ca3af;">
+        匹配精度：越低搜出来的越多（可能带不相关的），越高越准（可能漏掉片名对不齐的）。默认推荐 0.8；想全看选「关闭过滤」。选择会自动记住。
       </div>
       <div style="margin-bottom:12px;">
         <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:13px;color:#4b5563;">
-          <input type="checkbox" id="vd-search-adult" style="width:17px;height:17px;cursor:pointer;">
-          🔞 搜索成人内容 <span style="font-size:11px;color:#9ca3af;">（不勾选=跳过成人源，默认不勾选；仅本次搜索有效，不会保存）</span>
+          <input type="checkbox" id="vd-search-adult" onchange="vdSaveAdultSwitch()" style="width:17px;height:17px;cursor:pointer;">
+          🔞 搜索成人内容 <span style="font-size:11px;color:#9ca3af;">（这是成人源总开关：勾选=成人源变绿并参与搜索，取消=变红禁用；状态会保存，下次重装恢复配置仍保持。需源列表里有🔞成人源才有效）</span>
         </label>
       </div>
-      <div class="vd-form-item">
-        <label style="margin-bottom:8px;">选择搜索的源（留空=全部启用的源）</label>
+      <details class="vd-src-fold" id="vd-src-fold">
+        <summary>🌐 选择搜索的源（留空=全部启用的源）<span id="vd-src-pick-label" style="font-size:11px;color:#2563eb;font-weight:600;"></span></summary>
         <div id="vd-src-picker" class="vd-src-picker">加载中...</div>
-      </div>
+      </details>
     </div>
 
     <div class="vd-panel">
-      <h3>🎯 搜索结果 <span style="font-size:12px;color:#6b7280;font-weight:normal;" id="vd-search-count"></span></h3>
+      <h3>🎯 搜索结果 <span style="font-size:12px;color:#6b7280;font-weight:normal;" id="vd-search-count"></span>
+        <button class="vd-btn vd-btn-primary vd-btn-sm" style="margin-left:10px;" title="扫描整页，把所有没显示出来的封面全重抓一遍，不限数量；已显示的和缓存都不动。源站本身 404 或没图时刷新也无效" onclick="vdRefreshCovers()">🖼️ 刷新封面</button>
+      </h3>
       <div id="vd-search-results">
         <div class="vd-empty"><div class="vd-empty-icon">🔎</div>输入关键词开始搜索</div>
       </div>
@@ -375,7 +424,7 @@
         <span>❌ 失败: <b id="vd-stats-fail" style="color:#dc2626;">0</b></span>
       </div>
       <div class="vd-toolbar">
-        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdLoadTasks()">🔄 刷新</button>
+        <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdLoadTasks()">🔄 刷新</button>
         <button class="vd-btn vd-btn-sm vd-btn-warn" onclick="vdClearDone()">🗑️ 清除已完成/失败</button>
       </div>
       <div id="vd-task-list">
@@ -389,7 +438,7 @@
     <div class="vd-panel">
       <div class="vd-toolbar">
         <span style="font-size:13px;color:#6b7280;">🔄 每 2 秒自动刷新</span>
-        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdLoadLogs()">🔄 立即刷新</button>
+        <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdLoadLogs()">🔄 立即刷新</button>
         <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdToggleAutoLog()" id="vd-log-auto-btn">⏸ 暂停自动</button>
         <span id="vd-log-filter-wrap" style="margin-left:auto;">
           <select class="vd-select" id="vd-log-filter" onchange="vdLoadLogs()" style="padding:6px 10px;font-size:12px;width:auto;">
@@ -420,20 +469,63 @@
           <label>🔌 API 端口 <span style="font-size:11px;font-weight:400;opacity:.75;">(默认 8899，一般不用改)</span></label>
           <input type="text" inputmode="numeric" class="vd-input" id="vd-cfg-port" value="8899" placeholder="8899">
         </div>
-        <div class="vd-form-item" style="grid-column:1/-1;">
-          <label>🎞️ FFmpeg 线程数（m3u8下载）</label>
+        <div class="vd-form-item">
+          <label>🎞️ FFmpeg 线程数（单个视频解码，按 CPU 核心数可选）</label>
           <select class="vd-select" id="vd-cfg-ffthreads">
-            <option value="1">1 (省电)</option>
-            <option value="2">2 (推荐)</option>
-            <option value="3">3</option>
-            <option value="4">4 (高性能)</option>
+            <option value="1">1 线程 (省电)</option>
+            <option value="2">2 线程 (推荐)</option>
+            <option value="3">3 线程</option>
+            <option value="4">4 线程</option>
           </select>
         </div>
+        <div class="vd-form-item">
+          <label>📥 下载方式（一次下几集）</label>
+          <select class="vd-select" id="vd-cfg-dlmode" onchange="vdDlModeChange()">
+            <option value="serial">一集一集下（一次 1 集）</option>
+            <option value="limited">限 N 集一起下（可填 1-99 集）</option>
+            <option value="all">全部一起下（不限制集数）</option>
+          </select>
+        </div>
+        <div class="vd-form-item" id="vd-cfg-dlnum-wrap">
+          <label>🔢 同时下载集数 N（1-99，直接填数字）</label>
+          <input type="text" inputmode="numeric" class="vd-input" id="vd-cfg-dlnum" value="3" placeholder="例如 3 / 9 / 20 / 99 集">
+          <div style="margin-top:5px;font-size:12px;color:#b45309;">⚠️ 99 是上限，不是推荐值。同时下太多会占满路由器 CPU / 内存 / 带宽，建议日常填 3-8。</div>
+        </div>
+        <div class="vd-form-item" style="grid-column:1/-1;">
+          <label>💾 下载缓存上限（MB）</label>
+          <input type="text" inputmode="numeric" class="vd-input" id="vd-cfg-tmpcache" value="" placeholder="留空 = 默认 256 MB">
+          <div style="margin-top:5px;padding:8px 10px;background:#fef3c7;border-left:3px solid #f59e0b;border-radius:5px;font-size:12px;line-height:1.6;color:#92400e;">
+            ⚠️ 下载电视剧时的分片缓存在<b>下载目录下的 .vdcache</b>，和成品在同一块硬盘，不占运行内存、也不放进 /usr/videodownload。默认 256 MB；缓存超上限后新任务的分片会改存到剧集目录。每集合并完成后临时文件自动删除。当前缓存：<span id="vd-tmpcache-now" style="font-weight:700;">读取中…</span>
+          </div>
+        </div>
+        <div class="vd-form-item" style="grid-column:1/-1;">
+          <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="vd-cfg-strict" style="width:17px;height:17px;cursor:pointer;" checked>
+            🎯 严格匹配搜索结果 <span style="font-size:11px;font-weight:400;color:#9ca3af;">（默认开：只显示片名跟关键词相关的，剔掉采集站返回的不沾边结果；关掉=显示全部）</span>
+          </label>
+        </div>
       </div>
-      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="vd-btn vd-btn-success" onclick="vdSaveConfig()">💾 保存设置</button>
-        <button class="vd-btn vd-btn-gray" onclick="vdRestart()">🔄 重启后端</button>
+      <div class="vd-savebar">
+        <div class="vd-savebar-hint">✅ 上面这些设置<b>全部改完后，点右下角一个「保存全部设置」就行</b>，不用逐个保存。<br>保存后立即生效，下载分片缓存跟随下载目录，存在硬盘上。</div>
+        <div class="vd-savebar-btns">
+          <button class="vd-btn vd-btn-gray vd-btn-sm" onclick="vdRestart()">🔄 重启后端</button>
+          <button class="vd-btn vd-btn-success vd-save-main" onclick="vdSaveConfig()">💾 保存全部设置</button>
+        </div>
       </div>
+    </div>
+
+    <div class="vd-panel">
+      <h3>🕘 搜索记录 <span style="font-size:12px;color:#6b7280;font-weight:normal;" id="vd-history-count"></span></h3>
+      <div style="font-size:12px;color:#9ca3af;margin-bottom:10px;line-height:1.6;">
+        记录每次搜索的关键词，存在浏览器本地（不占路由器空间）。可单条删、勾选批量删、或全部清空；点关键词直接回填搜索框。
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+        <button class="vd-btn vd-btn-gray vd-btn-sm" onclick="vdHistSelectAll(true)">全选</button>
+        <button class="vd-btn vd-btn-gray vd-btn-sm" onclick="vdHistSelectAll(false)">取消全选</button>
+        <button class="vd-btn vd-btn-sm" style="background:#dc2626;color:#fff;" onclick="vdHistDeleteSelected()">🗑️ 删除选中</button>
+        <button class="vd-btn vd-btn-sm" style="background:#dc2626;color:#fff;" onclick="vdHistClearAll()">🗑️ 清空全部</button>
+      </div>
+      <div id="vd-history-list" style="max-height:280px;overflow-y:auto;"></div>
     </div>
 
     <div class="vd-panel">
@@ -455,6 +547,11 @@
     </div>
     <div class="vd-modal-body">
       <div id="vd-modal-detail" style="margin-bottom:16px;"></div>
+      <div id="vd-line-row" style="display:none;align-items:center;gap:8px;margin:4px 0 12px;">
+        <label style="font-size:13px;font-weight:600;">🔀 播放线路</label>
+        <select class="vd-select" id="vd-line-sel" style="font-size:12px;padding:5px 8px;" onchange="vdSwitchLine()"></select>
+        <span style="font-size:11px;color:#9ca3af;">切换线路只显示该线路剧集，避免多条线路叠加导致集数翻倍</span>
+      </div>
       <h4 style="font-size:14px;margin-bottom:10px;">📺 剧集列表 <span id="vd-modal-count" style="font-weight:normal;color:#9ca3af;font-size:12px;"></span></h4>
       <div id="vd-modal-ep" class="vd-ep-list">加载中...</div>
     </div>
@@ -462,7 +559,7 @@
       <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('all')">全选</button>
       <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('none')">取消</button>
       <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('hls')">只选HLS</button>
-      <button class="vd-btn vd-btn-primary" onclick="vdEpBatchDownload()">⬇️ 批量下载选中</button>
+      <button class="vd-btn vd-btn-primary" id="vd-ep-batch-btn" onclick="vdEpBatchDownload()">⬇️ 批量下载选中</button>
     </div>
   </div>
 </div>
@@ -533,6 +630,7 @@ window.addEventListener('resize', window.vdRefreshTopbar);
 
 const API = '<%=luci.dispatcher.build_url("admin", "services", "videodownload", "api")%>';
 let vdEpisodes = [];
+let vdCurrentFolder = ''; // 当前详情的剧名, 下载时作为一级归类文件夹名
 let vdSources = [];
 let vdSelectedSrcs = null; // null=全部启用
 
@@ -553,7 +651,7 @@ let vdAutoLog = true;
 function vdTab(name){
   ['sources','search','direct','tasks','logs','config'].forEach(n=>{
     const active = n === name;
-    const idx = {sources:1,search:2,direct:3,tasks:4,logs:5,config:6}[n];
+    const idx = {search:1,sources:2,direct:3,tasks:4,logs:5,config:6}[n];
     const t = document.querySelector('.vd-tab:nth-child(' + idx + ')');
     if(t) t.classList.toggle('active', active);
     document.getElementById('vd-tab-'+n).style.display = active ? '' : 'none';
@@ -828,49 +926,269 @@ async function vdImportSub(){
 
 // ========== 搜索 ==========
 function vdRenderSrcPicker(){
+  // 兜底: 直接进搜索页(没访问过源管理)时先拉一次源列表
+  if(!vdSources || !vdSources.length){
+    vdApi('GET','/api/sources').then(r=>{
+      vdSources = r.sources || [];
+      vdRenderSrcPicker();
+    });
+    return;
+  }
   const enabled = vdSources.filter(s=>s.enabled);
-  const allId = 'all_' + Date.now();
-  const html = '<div class="vd-src-chip ' + (vdSelectedSrcs===null?'selected':'') + '" onclick="vdSetSrc(null, this)">🌐 全部 (' + enabled.length + ')</div>' +
+  const html = '<div class="vd-src-chip ' + (vdSelectedSrcs===null?'selected':'') + '" onclick="vdSetSrc(null)">🌐 全部 (' + enabled.length + ')</div>' +
     enabled.map(s=>
-      '<div class="vd-src-chip ' + (vdSelectedSrcs?.includes(s.id)?'selected':'') + '" onclick="vdSetSrc(\'' + s.id + '\', this)">' + s.name + '</div>'
+      '<div class="vd-src-chip ' + (vdSelectedSrcs && vdSelectedSrcs.includes(s.id)?'selected':'') + '" onclick="vdSetSrc(\'' + s.id + '\')">' + s.name + '</div>'
     ).join('');
-  document.getElementById('vd-src-picker').innerHTML = html;
+  document.getElementById('vd-src-picker').innerHTML = html || '<span style="font-size:12px;color:#9ca3af;">暂无启用的源</span>';
+  // 折叠标题: 收起时也能看到当前选中的源数量
+  const label = document.getElementById('vd-src-pick-label');
+  if(label){
+    label.textContent = vdSelectedSrcs===null
+      ? (enabled.length ? '· 全部 ' + enabled.length + ' 个' : '')
+      : '· 已选 ' + vdSelectedSrcs.length + ' 个';
+  }
 }
 
-function vdSetSrc(id, el){
+function vdSetSrc(id){
   if(id === null){
+    // 点"全部": 清空选择, 回到 null(搜索时=全部启用的源)
     vdSelectedSrcs = null;
   }else{
+    // 点单个源: 多选切换; 取消到空则回到 null
     if(!vdSelectedSrcs) vdSelectedSrcs = [];
     const i = vdSelectedSrcs.indexOf(id);
     if(i >= 0) vdSelectedSrcs.splice(i, 1);
     else vdSelectedSrcs.push(id);
     if(!vdSelectedSrcs.length) vdSelectedSrcs = null;
   }
-  document.querySelectorAll('#vd-src-picker .vd-src-chip').forEach((c,i)=>{
-    const isAll = i === 0;
-    c.classList.remove('selected');
-    if(isAll && vdSelectedSrcs === null) c.classList.add('selected');
-    if(!isAll && vdSelectedSrcs?.includes(enabledIds[i-1])) c.classList.add('selected');
-  });
-  // 简化处理: 重新渲染
+  // 整体重绘, 高亮状态由 vdRenderSrcPicker 统一按 vdSelectedSrcs 设置
   vdRenderSrcPicker();
-  // 标记选中
-  document.querySelectorAll('#vd-src-picker .vd-src-chip').forEach((el2,i)=>{
-    el2.classList.remove('selected');
-    if(i === 0){ if(vdSelectedSrcs===null) el2.classList.add('selected'); }
-    else{ const s = vdSources.filter(x=>x.enabled)[i-1]; if(s && vdSelectedSrcs?.includes(s.id)) el2.classList.add('selected'); }
-  });
 }
 
-// 搜索页成人开关: 只影响当前这一次搜索, 不写配置文件, 刷新后强制不勾选
-function vdResetAdultSwitch(){
+// 搜索页🔞开关 = 成人源总开关: 勾=成人源绿色启用并参与搜索, 不勾=红色禁用不参与。
+// 勾选框/源管理颜色/搜索行为三者一致。状态存在源列表(配置文件, 重装恢复), localStorage 仅作兜底。
+const VD_ADULT_KEY = 'vd_search_adult';
+async function vdResetAdultSwitch(){
   const box = document.getElementById('vd-search-adult');
-  if(box) box.checked = false;
+  if(!box) return;
+  // 先用 localStorage 兜底立即显示, 再以后端成人源实际启用状态为准校准
+  let on = false;
+  try{ on = localStorage.getItem(VD_ADULT_KEY) === '1'; }catch(e){}
+  box.checked = on;
+  const r = await vdApi('GET','/api/adult-enabled');
+  if(r && typeof r.enabled === 'boolean' && r.total > 0){
+    box.checked = r.enabled;
+    try{ localStorage.setItem(VD_ADULT_KEY, r.enabled ? '1' : '0'); }catch(e){}
+  }
 }
+async function vdSaveAdultSwitch(){
+  const box = document.getElementById('vd-search-adult');
+  if(!box) return;
+  try{ localStorage.setItem(VD_ADULT_KEY, box.checked ? '1' : '0'); }catch(e){}
+  // 同步成人源启用状态: 勾=全部启用(绿), 不勾=全部禁用(红), 立即影响源管理颜色和搜索
+  const r = await vdApi('POST','/api/adult-enabled',{enabled: box.checked});
+  // 若当前停在源管理页, 刷新列表让红/绿立即更新
+  const srcTab = document.getElementById('vd-tab-sources');
+  if(srcTab && srcTab.style.display !== 'none' && typeof vdLoadSources === 'function'){
+    vdLoadSources();
+  }
+  return r;
+}
+
+// 封面改走路由器代理: 浏览器直连采集站图片经常 DNS/证书失败。
+// 刷新按钮只重试"没显示出来(变成 🎬)"的那几张, 正常显示的不动、缓存不清。
+let vdCoverBust = 0;
+// 记录加载失败的结果下标; 每次重新渲染结果时清空重来
+let vdFailedPics = new Set();
+function vdPicUrl(u, bust, force){
+  if(!u) return '';
+  if(String(u).indexOf('//') === 0) u = 'https:' + u;  // 协议相对地址补全
+  let url = API + '/api/image?url=' + encodeURIComponent(u);
+  if(bust) url += '&_t=' + bust;
+  if(force) url += '&force=1';   // 只让这一张跳过它自己的缓存重抓
+  return url;
+}
+// 某张封面加载失败: 打标记 + 换成占位符, 按钮上显示待刷新数量
+function vdPicFail(idx, el){
+  vdFailedPics.add(idx);
+  if(el && el.parentElement) el.parentElement.innerHTML = '🎬';
+  vdUpdateRefreshBtn();
+}
+function vdUpdateRefreshBtn(){
+  const b = document.querySelector('button[onclick="vdRefreshCovers()"]');
+  if(!b) return;
+  // 不显示数字(数字会随加载不断变化, 且旧版本只数失败的那几个, 容易误以为有上限)。
+  // 固定文案: 点了就整页扫描, 有多少没显示就刷多少, 不限数量。
+  b.textContent = '🖼️ 刷新封面';
+}
+// 某张成功加载后回调一下(仅保留给未来扩展, 按钮文字已固定)
+function vdPicOk(){ vdUpdateRefreshBtn(); }
+
+// 当前搜索结果存全局: 卡片点击只传数字索引, 绝不把 JSON 塞进 onclick 属性
+// (JSON 里的双引号会截断 HTML 属性, 导致 onclick 变成残缺 JS, 点了没反应)
+let vdResultsCache = [];
+
+// 重抓所有没显示出来的封面: 扫描整页卡片, 不限数量; 已成功显示的和缓存都不动
+async function vdRefreshCovers(){
+  const holders = document.querySelectorAll('.vd-card-pic');
+  const targets = vdPicsNeedingRefresh();
+  if(!targets.length) return;              // 没有要刷的就直接返回, 不弹窗
+  const btn = document.querySelector('button[onclick="vdRefreshCovers()"]');
+  if(btn){ btn.disabled = true; btn.textContent = '⏳ 刷新中...'; }
+  const bust = Date.now();
+  targets.forEach(idx => {
+    const holder = holders[idx];
+    if(!holder) return;
+    holder.innerHTML = '<img src="' + vdPicUrl(vdResultsCache[idx].pic, bust, true) +
+      '" onerror="vdPicFail(' + idx + ',this)">';
+  });
+  vdFailedPics.clear();   // 清标记, 重新加载结果由 onerror 再标记
+  vdUpdateRefreshBtn();
+  if(btn) btn.disabled = false;
+  // 刷完直接安静返回, 不弹任何确认框
+}
+
+// 扫描整页卡片, 找出所有"没成功显示封面"的下标(不限数量)。
+// 判定: 有 pic 但格子里不是一张已成功加载的 <img>(complete 且 naturalWidth>0), 就算没显示。
+// 这样下面没滚到/加载卡住/onerror 没记上的都能被刷, 不再只靠 vdFailedPics 那几个回调标记。
+function vdPicsNeedingRefresh(){
+  const holders = document.querySelectorAll('.vd-card-pic');
+  const out = [];
+  holders.forEach((h, idx) => {
+    const item = vdResultsCache[idx];
+    if(!item || !item.pic) return;                       // 源站本来就没给图, 跳过
+    const img = h.querySelector('img');
+    if(img && img.complete && img.naturalWidth > 0) return;  // 已成功显示, 不动
+    out.push(idx);
+  });
+  return out;
+}
+
+let vdResultsHtmlEsc = function(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+};
+
+// 搜索结果渲染抽成函数: 首次搜索与刷新恢复共用同一套逻辑
+function vdRenderResults(r){
+  vdFailedPics.clear();       // 新一批结果重新统计失败封面
+  const box = document.getElementById('vd-search-results');
+  document.getElementById('vd-search-count').textContent = '(' + (r.count || 0) + ' 条)';
+  vdResultsCache = r.results || [];
+  if(r.results && r.results.length > 0){
+    // 顶部统计条: 显示本次匹配精度 + 过滤条数; 勾成人时再显示成人命中数
+    let adultBar = '';
+    const dg = r.diagnostics || {};
+    if(dg.ratio !== undefined){
+      const ratioLabel = (dg.ratio === 0) ? '关闭过滤' : '精度 ' + dg.ratio;
+      adultBar += '<div style="margin-bottom:8px;padding:6px 10px;background:#f8fafc;border-left:3px solid #94a3b8;border-radius:5px;font-size:12px;color:#475569;line-height:1.5;">' +
+        '🎚️ ' + ratioLabel + '：本次显示 <b>' + r.results.length + '</b> 条' +
+        (dg.strict_effective ? '（已按精度剔除 ' + (dg.filtered_out||0) + ' 条不相关结果，想看更多把精度调低或选关闭过滤）' : '') + '</div>';
+    }
+    if(dg.include_adult){
+      adultBar = '<div style="margin-bottom:8px;padding:7px 10px;background:#eff6ff;border-left:3px solid #3b82f6;border-radius:5px;font-size:12px;color:#1e40af;line-height:1.5;">' +
+        '🔞 成人已勾选：共 ' + dg.adult_total + ' 个成人源参与，本次命中 <b>' + (dg.adult_results||0) + '</b> 条成人结果' +
+        ((dg.adult_total && !(dg.adult_results)) ? '（成人源本次没返回结果，可换个关键词或检查源是否有效）' : '') + '</div>';
+    }
+    box.innerHTML = adultBar + '<div class="vd-cards">' + r.results.map((item, idx) => {
+      // 不用 loading="lazy": 否则页面下方没滚到的图根本不发请求, 既显示不出来也不会被统计/刷新
+      const pic = item.pic
+        ? '<img src="' + vdPicUrl(item.pic, vdCoverBust) + '" onload="vdPicOk()" onerror="vdPicFail(' + idx + ',this)">'
+        : '🎬';
+      const tags = [
+        item.type ? '<span class="vd-badge vd-b-info">' + vdResultsHtmlEsc(item.type) + '</span>' : '',
+        item.year ? '<span class="vd-badge vd-b-warn">' + vdResultsHtmlEsc(item.year) + '</span>' : '',
+        item.source_name ? '<span class="vd-src-tag">📚 ' + vdResultsHtmlEsc(item.source_name) + '</span>' : ''
+      ].join('');
+      return '<div class="vd-card" onclick="vdOpenResult(' + idx + ')">' +
+        '<div class="vd-card-pic">' + pic + '</div>' +
+        '<div class="vd-card-body">' +
+          '<div class="vd-card-name">' + vdResultsHtmlEsc(item.name) + '</div>' +
+          '<div class="vd-card-meta" style="margin-top:4px;">' + tags + '</div>' +
+          (item.remarks ? '<div class="vd-card-meta" style="margin-top:2px;max-height:16px;overflow:hidden;">' + vdResultsHtmlEsc(item.remarks) + '</div>' : '') +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>';
+  }else{
+    const d = r.diagnostics || {};
+    let diagHtml = '';
+    // 成人自查: 勾了成人却没结果时, 直接说明是"没导入成人源"还是"成人源没搜到"
+    let adultHint = '';
+    if(d.include_adult){
+      if(!d.adult_total){
+        adultHint = '<div style="margin-top:8px;padding:8px 10px;background:#fef3c7;border-left:3px solid #f59e0b;border-radius:5px;font-size:12px;color:#92400e;line-height:1.6;">' +
+          '🔞 你勾选了成人，但<b>源列表里没有任何成人源</b>。开关只控制已导入的成人源是否参与搜索，不会凭空产生内容。请到「源管理」导入带 🔞 标记的成人采集源后再搜。</div>';
+      }else{
+        adultHint = '<div style="margin-top:8px;padding:8px 10px;background:#eff6ff;border-left:3px solid #3b82f6;border-radius:5px;font-size:12px;color:#1e40af;line-height:1.6;">' +
+          '🔞 已勾选成人：源列表里有 <b>' + d.adult_total + '</b> 个成人源参与搜索。本次过滤后过滤掉 ' + (d.filtered_out||0) + ' 条不相关结果（勾成人时成人源已跳过严格匹配）。</div>';
+      }
+    }
+    if(d.sources && d.sources.length){
+      diagHtml = '<div style="margin-top:10px;text-align:left;font-size:11px;color:#6b7280;line-height:1.7;">' +
+        '<div style="font-weight:600;color:#374151;margin-bottom:4px;">🔎 搜索诊断（共 ' + (d.enabled||d.sources.length) + ' 个源参与' + (d.adult_total ? '，含 ' + d.adult_total + ' 个成人源' : '') + '）</div>' +
+        d.sources.map(s =>
+          '<div style="padding:4px 0;border-top:1px solid #f3f4f6;">' +
+            '<b>' + (s.is_adult ? '🔞 ' : '') + s.name + '</b>: ' + (s.error ? '<span style="color:#dc2626;">' + s.error + '</span>' : (s.count||0) + ' 条') +
+            '<div style="color:#9ca3af;word-break:break-all;">' + (s.url||'') + '</div>' +
+          '</div>'
+        ).join('') + '</div>';
+    }else if(d.note){
+      diagHtml = '<div style="margin-top:10px;font-size:12px;color:#b45309;">' + d.note + '</div>';
+    }
+    box.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">😕</div>未找到结果，请尝试其他关键词或切换源' + adultHint + diagHtml + '</div>';
+  }
+  vdUpdateRefreshBtn();   // DOM 已就位, 此时扫描整页统计未显示封面数
+}
+
+// 匹配精度下拉条: 选择写进 UCI 配置文件(/etc/config/videodownload 的 match_ratio),
+// 重装恢复配置后上次选择还在。localStorage 仅作浏览器本地快速回显(配置读不到时兜底)。
+const VD_MATCH_RATIO_KEY = 'vd_match_ratio';
+async function vdSaveMatchRatio(){
+  const sel = document.getElementById('vd-match-ratio');
+  if(!sel) return;
+  const v = sel.value;
+  try{ localStorage.setItem(VD_MATCH_RATIO_KEY, v); }catch(e){}
+  const r = await vdApi('POST','/api/config',{match_ratio: v});
+  if(r && r.success === false){ /* 写配置失败: 本次搜索仍带 ratio, 不影响使用 */ }
+}
+async function vdLoadMatchRatio(){
+  const sel = document.getElementById('vd-match-ratio');
+  if(!sel) return;
+  // 先读配置文件(权威来源)
+  try{
+    const r = await vdApi('GET','/api/config');
+    if(r && r.config && r.config.match_ratio !== undefined && r.config.match_ratio !== ''){
+      let v = String(r.config.match_ratio);
+      // 归一化: 配置里可能是 "1.0" 而 option 是 "1"; 数值相等就对齐到 option 的真实 value
+      const fv = parseFloat(v);
+      if(!isNaN(fv)){
+        for(const o of sel.options){ if(parseFloat(o.value) === fv){ v = o.value; break; } }
+      }
+      sel.value = v;   // 非法值会回落, 后端也会吸附到合法档
+      return;
+    }
+  }catch(e){}
+  // 配置读不到时用浏览器本地兜底
+  try{
+    const v = localStorage.getItem(VD_MATCH_RATIO_KEY);
+    if(v !== null) sel.value = v;
+  }catch(e){}
+}
+
+// 搜索结果存 sessionStorage: 刷新页面后关键词和结果都还在, 不再"一刷就没"
+const VD_SEARCH_CACHE_KEY = 'vd_search_cache';
+function vdSaveSearchCache(kw, r){
+  try{
+    sessionStorage.setItem(VD_SEARCH_CACHE_KEY, JSON.stringify({
+      kw: kw, count: r.count || 0, results: r.results || [],
+      diagnostics: r.diagnostics || {}, srcs: vdSelectedSrcs || []
+    }));
+  }catch(e){}   // 隐私模式/超限: 缓存失败不影响搜索本身
+}
+
 async function vdDoSearch(){
   const kw = document.getElementById('vd-search-kw').value.trim();
   if(!kw){alert('请输入关键词');return;}
+  vdAddHistory(kw);   // 记入搜索历史(浏览器本地)
   const box = document.getElementById('vd-search-results');
   box.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">⏳</div>多源并发搜索中...</div>';
 
@@ -880,48 +1198,43 @@ async function vdDoSearch(){
   }
   const adultBox = document.getElementById('vd-search-adult');
   if(adultBox && adultBox.checked) url += '&include_adult=1';
+  // 匹配精度: 下拉条当前值(0=关闭过滤, 其它=命中比例门槛)
+  const ratioSel = document.getElementById('vd-match-ratio');
+  if(ratioSel) url += '&ratio=' + encodeURIComponent(ratioSel.value);
 
   const r = await vdApi('GET', url);
-  document.getElementById('vd-search-count').textContent = '(' + r.count + ' 条)';
-  
-  if(r.results && r.results.length > 0){
-    box.innerHTML = '<div class="vd-cards">' + r.results.map(item => {
-      const pic = item.pic ? '<img src="' + item.pic + '" onerror="this.parentElement.innerHTML=\'🎬\'">' : '🎬';
-      const tags = [
-        item.type ? '<span class="vd-badge vd-b-info">' + item.type + '</span>' : '',
-        item.year ? '<span class="vd-badge vd-b-warn">' + item.year + '</span>' : '',
-        item.source_name ? '<span class="vd-src-tag">📚 ' + item.source_name + '</span>' : ''
-      ].join('');
-      return '<div class="vd-card" onclick="vdShowDetail(\'' + item.vod_id + '\', \'' + item.source_id + '\', ' + JSON.stringify(item).replace(/'/g,'&#39;') + ')">' +
-        '<div class="vd-card-pic">' + pic + '</div>' +
-        '<div class="vd-card-body">' +
-          '<div class="vd-card-name">' + item.name + '</div>' +
-          '<div class="vd-card-meta" style="margin-top:4px;">' + tags + '</div>' +
-          (item.remarks ? '<div class="vd-card-meta" style="margin-top:2px;max-height:16px;overflow:hidden;">' + item.remarks + '</div>' : '') +
-        '</div>' +
-      '</div>';
-    }).join('') + '</div>';
-  }else{
-    box.innerHTML = '<div class="vd-empty"><div class="vd-empty-icon">😕</div>未找到结果，请尝试其他关键词或切换源</div>';
-  }
+  vdSaveSearchCache(kw, r);
+  vdRenderResults(r);
 }
 
 // ========== 详情 ==========
-async function vdShowDetail(vodId, sourceId, item){
-  const src = vdSources.find(s=>s.id===sourceId);
-  if(!src){alert('源不存在');return;}
+// 卡片点击入口: 只按索引从全局结果取数据, 避开 HTML 属性里的引号注入
+function vdOpenResult(idx){
+  const item = vdResultsCache[idx];
+  if(!item){alert('结果已失效，请重新搜索');return;}
+  vdShowDetail(item.vod_id, item.source_id, item);
+}
+
+let vdCurrentVodId = '', vdCurrentSourceId = '', vdCurrentItem = null;
+async function vdShowDetail(vodId, sourceId, item, line){
+  // 不再依赖 vdSources 是否加载完(列表没加载时会误判"源不存在"导致点不动), 交给后端 detail 校验
+  vdCurrentVodId = vodId; vdCurrentSourceId = sourceId; vdCurrentItem = item;
   const m = document.getElementById('vd-modal');
   document.getElementById('vd-modal-title').textContent = '加载中...';
   window.vdRefreshTopbar();
   m.classList.add('show');
-  
-  const r = await vdApi('GET','/api/detail?id=' + vodId + '&source=' + sourceId);
+
+  let url = '/api/detail?id=' + vodId + '&source=' + sourceId;
+  if(line !== undefined && line !== null && line !== '') url += '&line=' + line;
+  const r = await vdApi('GET', url);
   if(r.detail){
     const d = r.detail;
+    // 记住剧名: 下载时按它建一级文件夹, 各集都归到同一个目录下
+    vdCurrentFolder = (d.vod_name || item.name || '').trim();
     document.getElementById('vd-modal-title').textContent = (d.vod_name||item.name) + ' - ' + (d.type_name||'');
     document.getElementById('vd-modal-detail').innerHTML = 
       '<div style="display:flex;gap:14px;">' +
-        (d.vod_pic ? '<img src="' + d.vod_pic + '" style="width:110px;height:150px;object-fit:cover;border-radius:8px;flex-shrink:0;" onerror="this.style.display=\'none\'">' : 
+        (d.vod_pic ? '<img src="' + vdPicUrl(d.vod_pic) + '" style="width:110px;height:150px;object-fit:cover;border-radius:8px;flex-shrink:0;" onerror="this.style.display=\'none\'">' : 
         '<div style="width:110px;height:150px;background:#f3f4f6;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:36px;color:#9ca3af;flex-shrink:0;">🎬</div>') +
         '<div style="flex:1;font-size:13px;line-height:1.9;">' +
           '<div><b>📚 源:</b> ' + r.source_name + '</div>' +
@@ -934,8 +1247,21 @@ async function vdShowDetail(vodId, sourceId, item){
         '</div>' +
       '</div>';
     
+    // 线路下拉: 只有多条线路时才显示; 默认选中后端返回的最全线路
+    const lines = r.lines || [];
+    const lineRow = document.getElementById('vd-line-row');
+    const lineSel = document.getElementById('vd-line-sel');
+    if(lines.length > 1){
+      lineRow.style.display = 'flex';
+      lineSel.innerHTML = lines.map(l=>'<option value="'+l.index+'">'+l.name+' ('+l.count+'集)</option>').join('');
+      lineSel.value = String(r.current_line != null ? r.current_line : (lines[0] && lines[0].index));
+    }else{
+      lineRow.style.display = 'none';
+      lineSel.innerHTML = '';
+    }
+
     vdEpisodes = r.episodes || [];
-    document.getElementById('vd-modal-count').textContent = '(共 ' + vdEpisodes.length + ' 集)';
+    document.getElementById('vd-modal-count').textContent = '(共 ' + vdEpisodes.length + ' 集)' + (lines.length>1 ? ' · 当前线路' : '');
     
     if(vdEpisodes.length === 0){
       document.getElementById('vd-modal-ep').innerHTML = '<div class="vd-empty" style="padding:30px;"><div class="vd-empty-icon">😔</div>❌ 未解析到播放列表</div>';
@@ -959,6 +1285,12 @@ async function vdShowDetail(vodId, sourceId, item){
   }
 }
 
+// 切换播放线路: 只重新拉该线路剧集, 不重复叠加(原来35+32=67的问题)
+function vdSwitchLine(){
+  const v = document.getElementById('vd-line-sel').value;
+  vdShowDetail(vdCurrentVodId, vdCurrentSourceId, vdCurrentItem || {name:''}, v);
+}
+
 function vdEpSelect(mode){
   vdEpisodes.forEach((_,i)=>{
     const cb = document.getElementById('vd-ep-'+i);
@@ -969,7 +1301,7 @@ function vdEpSelect(mode){
 
 async function vdOneDownload(i){
   const ep = vdEpisodes[i];
-  const r = await vdApi('POST','/api/download',{url:ep.url,name:ep.name+' - '+ep.source});
+  const r = await vdApi('POST','/api/download',{url:ep.url,name:ep.name+' - '+ep.source,folder:vdCurrentFolder});
   if(r.success){
     document.getElementById('vd-modal').classList.remove('show');
     alert('✅ 已添加下载');
@@ -980,14 +1312,32 @@ async function vdOneDownload(i){
 }
 
 async function vdEpBatchDownload(){
+  const btn = document.getElementById('vd-ep-batch-btn');
   const chosen = [];
-  vdEpisodes.forEach((ep,i)=>{ if(document.getElementById('vd-ep-'+i)?.checked) chosen.push(ep); });
-  if(!chosen.length){alert('请先勾选');return;}
-  const r = await vdApi('POST','/api/download-batch',{episodes:chosen.map(e=>({url:e.url,name:e.name+' - '+e.source}))});
-  if(r.success){
-    document.getElementById('vd-modal').classList.remove('show');
-    alert('✅ 已添加 ' + r.count + ' 个任务');
-    vdTab('tasks');
+  vdEpisodes.forEach((ep,i)=>{
+    const cb = document.getElementById('vd-ep-'+i);
+    if(cb && cb.checked) chosen.push(ep);
+  });
+  if(!chosen.length){alert('请先勾选要下载的剧集（点"全选"或勾选方框）');return;}
+  // 立即给出反馈: 按钮变灰显示处理中, 避免大批量时用户以为"没反应"
+  if(btn){ btn.disabled=true; btn.textContent='⏳ 提交中 '+chosen.length+' 集…'; }
+  try{
+    const r = await vdApi('POST','/api/download-batch',{
+      episodes:chosen.map(e=>({url:e.url,name:e.name+' - '+e.source})),
+      folder:vdCurrentFolder
+    });
+    if(r && r.success){
+      const fail = r.failed || 0;
+      document.getElementById('vd-modal').classList.remove('show');
+      alert('✅ 已添加 ' + (r.count||0) + ' 个任务' + (fail ? '\n⚠️ ' + fail + ' 集添加失败：' + (r.errors||[]).join('；') : ''));
+      vdTab('tasks');
+    }else{
+      alert('❌ 批量下载失败: ' + ((r&&(r.error||r.message))||'后端无响应，请查看日志'));
+    }
+  }catch(e){
+    alert('❌ 批量下载异常: ' + (e.message||e));
+  }finally{
+    if(btn){ btn.disabled=false; btn.textContent='⬇️ 批量下载选中'; }
   }
 }
 
@@ -997,7 +1347,7 @@ async function vdAddDirect(){
   const name = document.getElementById('vd-dl-name').value.trim();
   const engine = document.getElementById('vd-dl-engine').value;
   if(!url){alert('请输入URL');return;}
-  const r = await vdApi('POST','/api/download',{url,name,engine});
+  const r = await vdApi('POST','/api/download',{url,name,engine,folder:name});
   if(r.success){
     document.getElementById('vd-dl-url').value = '';
     document.getElementById('vd-dl-name').value = '';
@@ -1020,10 +1370,13 @@ async function vdBatchAdd(){
   }
   if(!eps.length){alert('未解析到有效URL');return;}
   const r = await vdApi('POST','/api/download-batch',{episodes:eps});
-  if(r.success){
+  if(r && r.success){
     document.getElementById('vd-batch').value = '';
-    alert('✅ 已添加 ' + r.count + ' 个任务');
+    const fail = r.failed || 0;
+    alert('✅ 已添加 ' + (r.count||0) + ' 个任务' + (fail ? '\n⚠️ ' + fail + ' 集添加失败：' + (r.errors||[]).join('；') : ''));
     vdTab('tasks');
+  }else{
+    alert('❌ 批量添加失败: ' + ((r&&(r.error||r.message))||'后端无响应，请查看日志'));
   }
 }
 
@@ -1048,7 +1401,7 @@ async function vdLoadTasks(){
       downloading: ['vd-s-dl','🎬 下载中'], completed: ['vd-s-done','✅ 已完成'],
       failed: ['vd-s-fail','❌ 失败'], cancelled: ['vd-s-fail','🚫 已取消'],
       paused: ['vd-s-pause','⏸ 已暂停'], pending: ['vd-s-pend','⏳ 等待中'],
-      merging: ['vd-s-dl','🔄 合成中']
+      queued: ['vd-s-pend','🚦 排队中'], merging: ['vd-s-dl','🔄 合成中']
     };
     const [sCls, sTxt] = sm[t.status] || ['vd-s-pend', t.status];
     const pbCls = t.status==='completed'?'done':t.status==='failed'?'fail':'';
@@ -1069,7 +1422,7 @@ async function vdLoadTasks(){
         '<span>📊 ' + (t.progress||0) + '% · 💾 ' + (t.file_size?(t.file_size/1024/1024).toFixed(1)+'MB':'--') + ' · ⚡ ' + (t.speed||'0 B/s') + '</span>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
           (t.status==='failed' ? '<button class="vd-btn vd-btn-xs vd-btn-gray" onclick="vdShowLog(\'' + t.id + '\')">📝 日志</button>' : '') +
-          (t.status==='downloading'||t.status==='paused'||t.status==='pending'||t.status==='merging' ? '<button class="vd-btn vd-btn-xs vd-btn-danger" onclick="vdCancel(\'' + t.id + '\')">✖ 取消</button>' : '') +
+          (t.status==='downloading'||t.status==='paused'||t.status==='pending'||t.status==='queued'||t.status==='merging' ? '<button class="vd-btn vd-btn-xs vd-btn-danger" onclick="vdCancel(\'' + t.id + '\')">✖ 取消</button>' : '') +
         '</div>' +
       '</div>' +
       errBox +
@@ -1087,11 +1440,107 @@ async function vdShowLog(id){
   document.getElementById('vd-log-modal').classList.add('show');
 }
 
+// ========== 搜索记录(浏览器本地 localStorage, 不占路由器) ==========
+const VD_HIST_KEY = 'vd_search_history';
+let vdHistory = [];
+function vdLoadHistory(){
+  try{ vdHistory = JSON.parse(localStorage.getItem(VD_HIST_KEY) || '[]'); }
+  catch(e){ vdHistory = []; }
+  if(!Array.isArray(vdHistory)) vdHistory = [];
+}
+function vdSaveHistory(){
+  try{ localStorage.setItem(VD_HIST_KEY, JSON.stringify(vdHistory)); }catch(e){}
+}
+// 搜索时记一个词: 去重, 最新的排前面, 最多留 200 条
+function vdAddHistory(kw){
+  kw = String(kw || '').trim();
+  if(!kw) return;
+  vdHistory = vdHistory.filter(x => (x && x.kw) !== kw);
+  vdHistory.unshift({kw: kw, t: Date.now()});
+  if(vdHistory.length > 200) vdHistory.length = 200;
+  vdSaveHistory();
+  vdRenderHistory();
+}
+function vdHistEsc(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function vdRenderHistory(){
+  const box = document.getElementById('vd-history-list');
+  const cnt = document.getElementById('vd-history-count');
+  if(!box) return;
+  if(cnt) cnt.textContent = '(' + vdHistory.length + ' 条)';
+  if(!vdHistory.length){ box.innerHTML = '<div style="color:#9ca3af;font-size:13px;padding:10px 0;">暂无搜索记录</div>'; return; }
+  box.innerHTML = vdHistory.map((h,i)=>{
+    const when = h.t ? new Date(h.t).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
+    return '<div style="display:flex;align-items:center;gap:10px;padding:7px 8px;border-bottom:1px solid #f3f4f6;">' +
+      '<input type="checkbox" class="vd-hist-chk" data-i="' + i + '" style="width:15px;height:15px;cursor:pointer;">' +
+      '<span onclick="vdHistUse(' + i + ')" title="点这里回填搜索框" style="flex:1;cursor:pointer;color:#2563eb;font-size:13px;word-break:break-all;">' + vdHistEsc(h.kw) + '</span>' +
+      '<span style="font-size:11px;color:#9ca3af;white-space:nowrap;">' + when + '</span>' +
+      '<button class="vd-btn vd-btn-gray vd-btn-sm" style="padding:2px 8px;" onclick="vdHistDelOne(' + i + ')" title="删除这条">✕</button>' +
+    '</div>';
+  }).join('');
+}
+function vdHistUse(i){
+  const h = vdHistory[i]; if(!h) return;
+  const el = document.getElementById('vd-search-kw');
+  if(el) el.value = h.kw;
+  vdTab('search');
+  if(el) el.focus();
+}
+function vdHistDelOne(i){
+  vdHistory.splice(i,1); vdSaveHistory(); vdRenderHistory();
+}
+function vdHistSelectAll(on){
+  document.querySelectorAll('.vd-hist-chk').forEach(c=>{ c.checked = !!on; });
+}
+function vdHistDeleteSelected(){
+  const idx = [...document.querySelectorAll('.vd-hist-chk')].filter(c=>c.checked).map(c=>parseInt(c.getAttribute('data-i'),10));
+  if(!idx.length){ alert('请先勾选要删除的记录'); return; }
+  if(!confirm('删除选中的 ' + idx.length + ' 条搜索记录？')) return;
+  vdHistory = vdHistory.filter((_,i)=>idx.indexOf(i)<0);
+  vdSaveHistory(); vdRenderHistory();
+}
+function vdHistClearAll(){
+  if(!vdHistory.length){ return; }
+  if(!confirm('清空全部 ' + vdHistory.length + ' 条搜索记录？')) return;
+  vdHistory = []; vdSaveHistory(); vdRenderHistory();
+}
+
 // ========== 设置 ==========
+// 按后端 CPU 核心数动态生成数字选项 (1..核心数)
+// id: 下拉框 id; unit: 显示单位(如 '线程'/'个'); cur: 已存值
+function vdBuildCountOptions(id, cpuCount, cur, unit){
+  const sel = document.getElementById(id);
+  if(!sel) return;
+  let n = parseInt(cpuCount, 10) || 2;
+  if(n < 1) n = 1;
+  if(n > 64) n = 64;                              // 保护: 极端核心数不把下拉拉太长
+  const cv = parseInt(cur, 10) || 0;
+  const max = Math.max(n, cv);                    // 已存的值超过核心数也保留, 不丢配置
+  let html = '';
+  for(let i = 1; i <= max; i++){
+    let tag = '';
+    if(i === 1) tag = ' (省电)';
+    else if(i === 2) tag = ' (推荐)';
+    else if(i === max) tag = ' (最高)';
+    html += '<option value="' + i + '">' + i + ' ' + unit + tag + '</option>';
+  }
+  sel.innerHTML = html;
+}
+
+// 下载方式联动: 只有"限N集"才显示集数输入框
+function vdDlModeChange(){
+  const m = document.getElementById('vd-cfg-dlmode');
+  const w = document.getElementById('vd-cfg-dlnum-wrap');
+  if(w) w.style.display = (m && m.value === 'limited') ? '' : 'none';
+}
+
 async function vdLoadConfig(){
   const r = await vdApi('GET','/api/config');
   if(r.config){
-    document.getElementById('vd-cfg-path').value = r.config.download_path || '';
+    // 清洗历史遗留的外层引号, 只显示干净裸路径 (如 ''''/mnt/sdc1/downloads'''' -> /mnt/sdc1/downloads)
+    const cleanPath = (p) => String(p || '').trim().replace(/^['"]+/, '').replace(/['"]+$/, '');
+    document.getElementById('vd-cfg-path').value = cleanPath(r.config.download_path) || '/mnt/sdc1/downloads';
     // 强制显性 8899: 后端没返回有效数字端口时一律显示 8899, 不让框为空
     const pv = String(r.config.api_port || '');
     document.getElementById('vd-cfg-port').value = /^\d+$/.test(pv) ? pv : '8899';
@@ -1102,8 +1551,28 @@ async function vdLoadConfig(){
       for(let o of s.options) if(o.value===String(val)){o.selected=true;break;}
       if(!s.value) s.value = s.options[0] ? s.options[0].value : '';
     };
-    // 线程数: 后端值不存在时默认 2; 1/2/3/4 都能正确回选
+    // 线程数: 按 CPU 核心数动态生成 1..N, 再回选已保存的值; 后端没返回核心数时兜底用静态项
+    const cpuN = parseInt(r.cpu_count, 10) || 0;
+    if(cpuN > 0) vdBuildCountOptions('vd-cfg-ffthreads', cpuN, r.config.ffmpeg_threads || '2', '线程');
     setSel('vd-cfg-ffthreads', r.config.ffmpeg_threads || '2');
+    // 下载方式 + 同时下载集数
+    const mode = String(r.config.download_mode || 'limited');
+    setSel('vd-cfg-dlmode', mode);
+    const dn = String(r.config.max_concurrent_downloads || '3');
+    document.getElementById('vd-cfg-dlnum').value = /^\d+$/.test(dn) ? dn : '3';
+    vdDlModeChange();
+    // 下载缓存上限: 输入框回显配置值(留空=默认256), 后面显示当前下载盘缓存占用/上限
+    const tc = String(r.config.tmp_cache_size || '').trim();
+    document.getElementById('vd-cfg-tmpcache').value = /^\d+$/.test(tc) ? tc : '';
+    // 严格匹配开关: 后端返回 0/false/no 视为关, 其余(含缺省)默认开
+    const sm = String(r.config.strict_match == null ? '1' : r.config.strict_match);
+    const strictBox = document.getElementById('vd-cfg-strict');
+    if(strictBox) strictBox.checked = !/^(0|false|no)$/i.test(sm);
+    const tcNow = document.getElementById('vd-tmpcache-now');
+    if(tcNow && r.dl_cache){
+      tcNow.textContent = '已用 ' + r.dl_cache.current_mb + ' MB / 上限 ' + r.dl_cache.limit_mb + ' MB'
+        + (r.dl_cache.path ? '（' + r.dl_cache.path + '）' : '');
+    }
     // 成人开关不读写配置: 设置页不再有该复选框
   }
 }
@@ -1113,12 +1582,35 @@ async function vdSaveConfig(){
     download_path: document.getElementById('vd-cfg-path').value.trim(),
     api_port: document.getElementById('vd-cfg-port').value.trim(),
     ffmpeg_threads: document.getElementById('vd-cfg-ffthreads').value,
+    download_mode: document.getElementById('vd-cfg-dlmode').value,
+    max_concurrent_downloads: document.getElementById('vd-cfg-dlnum').value.trim(),
+    tmp_cache_size: document.getElementById('vd-cfg-tmpcache').value.trim(),
+    strict_match: (document.getElementById('vd-cfg-strict') || {}).checked ? '1' : '0',
   };
   if(!cfg.download_path){ alert('❌ 下载路径不能为空'); return; }
   if(!/^\d+$/.test(cfg.api_port)){ alert('❌ 端口必须是数字'); return; }
+  // 下载缓存上限: 留空=默认256, 填了必须是 1-4096 的数字; 缓存放下载盘, 超大值仍二次确认防占满硬盘
+  if(cfg.tmp_cache_size && !/^\d+$/.test(cfg.tmp_cache_size)){
+    alert('❌ 下载缓存上限只能填数字，或留空用默认值'); return;
+  }
+  if(cfg.tmp_cache_size){
+    const tcn = parseInt(cfg.tmp_cache_size, 10);
+    if(tcn < 1 || tcn > 4096){ alert('❌ 下载缓存上限需在 1-4096 MB 之间'); return; }
+    if(tcn > 512 && !confirm('⚠️ 你填的下载缓存上限是 ' + tcn + ' MB，分片会缓存在下载目录的 .vdcache，占用硬盘空间。\n填太大可能占满下载盘，确定要继续吗？')) return;
+  }
+  if(cfg.download_mode === 'limited'){
+    const n = parseInt(cfg.max_concurrent_downloads, 10);
+    if(!/^\d+$/.test(cfg.max_concurrent_downloads) || n < 1 || n > 99){
+      alert('❌ 同时下载集数要填 1-99 的整数'); return;
+    }
+    cfg.max_concurrent_downloads = String(n);
+  }
   const r = await vdApi('POST','/api/config',cfg);
   if(r.success){
-    alert('✅ 保存成功');
+    let msg = '✅ 保存成功';
+    if(r.dl_cache_msg) msg += '\n💾 ' + r.dl_cache_msg;
+    alert(msg);
+    vdLoadConfig();  // 回显最新生效值
   }else{
     const detail = r.error || (typeof r === 'string' ? r : '');
     alert('❌ 保存失败' + (detail ? '：' + String(detail).slice(0,200) : ''));
@@ -1204,11 +1696,28 @@ async function vdLoadSpeedMonitor(){
 // 成人开关每次刷新都恢复不勾选; pageshow 同时覆盖浏览器 bfcache 恢复表单的情况
 vdResetAdultSwitch();
 window.addEventListener('pageshow', vdResetAdultSwitch);
+// 匹配精度: 恢复上次选择(与成人开关不同, 这个要记住)
+vdLoadMatchRatio();
+// 刷新恢复: 固定回搜索页(排第一) + 恢复搜索关键词/结果(含封面), 避免"一刷新全没了"
+// 阿龙要求: 搜索页放最前面, 刷新后始终停在搜索页, 不再记住上次所在标签
+(function(){
+  try{
+    vdTab('search');
+    var c = JSON.parse(sessionStorage.getItem(VD_SEARCH_CACHE_KEY) || 'null');
+    if(c && c.results && c.results.length){
+      var kwEl = document.getElementById('vd-search-kw');
+      if(kwEl) kwEl.value = c.kw || '';
+      if(c.srcs && c.srcs.length) vdSelectedSrcs = c.srcs;
+      vdRenderResults(c);
+    }
+  }catch(e){}
+})();
 // API 端口框: 任何情况下都显性显示 8899(后端没给有效值/浏览器恢复空值时兜底)
 (function(){
   var el = document.getElementById('vd-cfg-port');
   if(el && !/^\d+$/.test(String(el.value).trim())) el.value = '8899';
 })();
+vdLoadHistory();   // 载入浏览器本地搜索记录并渲染到设置页
 vdCheckSystem();
 setInterval(vdCheckSystem, 15000);
 setInterval(()=>{

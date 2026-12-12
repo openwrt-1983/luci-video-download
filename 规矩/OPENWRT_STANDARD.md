@@ -50,7 +50,8 @@
 > `Package/conffiles` (optional): A list of config files installed by this package, one file per line.
 > **The file list section should not be indented: no leading tabs or spaces in the section.**
 
-结论：`/etc/config/videodownload`、`/etc/config/videodownload_sources.json` 属配置文件，应声明为 conffiles（升级时保留用户配置），且**列表行不能缩进**。
+结论：只有 UCI 主配置 `/etc/config/videodownload` 声明为 conffiles（升级时保留用户配置），且**列表行不能缩进**。
+源列表 `videodownload_sources.json` 不是 UCI 配置，按阿龙定下的归置放在 `/usr/videodownload`，通过 `/etc/sysupgrade.conf` 备份恢复，不再声明为 conffiles。
 
 ### 5. postinst / prerm（脚本正文块）
 官方原文：
@@ -102,11 +103,13 @@ start_service() {
 | 2 | Makefile | 缺 `URL` | packages: URL/MAINTAINER | 加 URL |
 | 3 | Makefile | 头部注释 GPL v3 与 `PKG_LICENSE:=MIT` 矛盾 | — | 改注释为 MIT |
 | 4 | Makefile | `Build/Prepare`/`Build/Compile` 多余 | packages: 多数情况 leave undefined | 删除 |
-| 5 | Makefile | 配置文件未声明 conffiles | packages: Package/conffiles | 加 conffiles（不缩进） |
+| 5 | Makefile | 配置文件未声明 conffiles | packages: Package/conffiles | 加 conffiles（不缩进，仅 `/etc/config/videodownload`） |
 | 6 | Makefile | postinst/prerm 未判 `${IPKG_INSTROOT}` | initscripts: host 构建警告 | 加判空守卫 |
 | 7 | init.d | `which` 硬编码 `/usr/bin/which`；提示语残留 `python3-json` | 通用规范 | 用 `command -v`，改提示语 |
 | 8 | init.d | `procd_set_param respawn` 裸用 | procd-init-scripts 示例带阈值 | 补阈值参数 |
 | 9 | build-ipk-on-router.sh | control 写 `Architecture: all` ✅ 但缺 `conffiles` 生成、postinst/prerm 无 IPKG_INSTROOT | 同上 | 同步补齐 |
 | 10 | luasrc/controller | `module(..., package.seeall)` 是旧写法，且顶层 `start_service/stop_service` 与 init 函数同名 | LuCI 新规范推荐 local module | 属风格项，暂不改（不影响功能） |
+| 11 | 路径归置 | 曾考虑把可执行脚本和 LuCI controller/view 搬进 `/usr/videodownload` 并用软链接回 | OpenWrt/LuCI 标准安装路径 | 撤回：`/etc/config`、`/etc/init.d`、`/usr/bin/*.py`、`/usr/lib/lua/luci/...` 全部保持官方标准位置；只有无标准出处的运行数据进 `/usr/videodownload` |
+| 12 | 下载分片缓存 | 曾按内存盘语义放 `/tmp/videodownload/dl` | 阿龙明确：缓存跟随下载、和成品在一块 | 改为下载目录 `/.vdcache`（跟随 `download_path`），不进 `/usr/videodownload`、不占 RAM；每集合并后删除 |
 
-> 说明：第 10 项为风格建议，不影响功能，本次不动，记录备查。
+> 说明：第 10 项为风格建议，不影响功能，本次不动，记录备查。第 11/12 项为 2026-12-11 19:59 后阿龙最终口径，覆盖此前所有临时方案。
