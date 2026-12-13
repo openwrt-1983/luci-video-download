@@ -27,8 +27,8 @@
 # 一、/usr/videodownload 里存的是什么
 #    videodownload_sources.json   你添加的视频源列表
 #    tasks.json                   下载任务、进度、速度统计
-#    logs/                        每个任务的下载日志
-#    pic_cache/                   封面图片缓存
+#    logs/                        每个任务的下载日志（所有引擎都写入）
+#    pic_cache/                   旧封面缓存目录（v31 起停用，保留不删）
 #    search_history.json          搜索历史
 #    version.txt                  版本标记
 #    SYSUPGRADE-README.txt        更完整的中文说明文档

@@ -43,14 +43,16 @@ OpenWrt 官方从两个地方读备份清单，两者完全等价：
 
     videodownload_sources.json   你添加的源列表（不是内置的 7 个默认源）
     tasks.json                   任务列表、下载进度、速度统计
-    logs/                        运行日志
-    pic_cache/                   封面图片缓存
+    logs/                        每个任务的下载日志（所有引擎都写入）
+    pic_cache/                   旧封面缓存目录（v31 起停用，保留不删）
     search_history.json          搜索历史
     version.txt                  版本标记
     SYSUPGRADE-README.txt        就是你现在看的这份说明
 
 下载的电影成片放在 /mnt/sdc1/downloads，不进备份清单——
 刷机不会动它，也没必要进备份（视频太大）。分片缓存 .vdcache 同理。
+封面缓存从 v31 起也放下载盘 <下载目录>/.pic_cache（上限 512MB），
+同样不进备份清单，刷机不动；旧的 /usr/videodownload/pic_cache 原样保留。
 
 
 四、"每次装完变回 7 个源"是怎么回事

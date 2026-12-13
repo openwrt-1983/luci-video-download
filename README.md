@@ -2,7 +2,7 @@
 
 > 一个跑在 OpenWrt / iStoreOS 软路由上的 LuCI 影视下载插件：多源聚合搜索、在线选集下载、m3u8/HLS 全自动解密合成、直链下载、任务管理与实时日志，全部在浏览器里完成，下好的文件直接放挂载硬盘，局域网电视随时播放。
 
-- **当前版本**：3.2.1-30
+- **当前版本**：3.2.1-31
 - **包架构**：`all`（纯脚本，通吃 x86 / ARM / MIPS 等所有 OpenWrt 平台）
 - **协议**：MIT
 - **维护者**：openwrt-1983
@@ -95,6 +95,7 @@
 - 逐任务速度监控：名称、状态、进度条、速度、已下大小。
 - 全局实时日志：每 2 秒刷新，状态行按状态着色，失败原因逐行展开，可按任务过滤、暂停自动刷新、清空显示。
 - 一键复制（HTTP 环境也能用）、一键导出 `.txt`（带导出时间和任务日志）。
+- 每任务完整日志落盘到 `/usr/videodownload/logs/<任务ID>.log`：Python HLS / 直链 / ffmpeg 三条路径都写，含线路重试、分片进度、完成与失败原因。
 
 ### 2.7 设置
 
@@ -139,7 +140,7 @@ opkg install python3-light python3-urllib python3-uuid ffmpeg
 从 [GitHub Releases](https://github.com/openwrt-1983/luci-video-download/releases) 下载最新版 `ipk`，传到路由器后：
 
 ```sh
-opkg install luci-video-download_3.2.1-30_all.ipk
+opkg install luci-video-download_3.2.1-31_all.ipk
 ```
 
 或直接在 LuCI「系统 → 软件包 → 上传软件包」里安装。
@@ -315,16 +316,17 @@ LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、
 | `/usr/lib/lua/luci/controller/videodownload.lua` | LuCI 控制器（菜单 + API 代理） |
 | `/usr/lib/lua/luci/view/videodownload/htm.htm` | LuCI 页面 |
 | `/usr/videodownload/tasks.json` | 任务表 |
-| `/usr/videodownload/logs/<任务ID>.log` | 每任务下载日志 |
-| `/usr/videodownload/pic_cache/` | 封面缓存（上限 32MB） |
+| `/usr/videodownload/logs/<任务ID>.log` | 每任务下载日志：**所有引擎都写入**（创建/启动/线路重试/分片进度/完成/失败/取消），不再只有 ffmpeg 的 stderr |
+| `<下载目录>/.pic_cache/` | 封面缓存（跟随下载目录，上限 **512MB**；旧 `/usr/videodownload/pic_cache` 保留不删但不再写入） |
 | `/usr/videodownload/videodownload_sources.json` | 源列表 |
 | `/usr/videodownload/version.txt` | 版本回退文件 |
 | `/lib/upgrade/keep.d/luci-video-download` | 刷机备份清单（带中文说明），OpenWrt 官方位置 |
 | `/usr/videodownload/SYSUPGRADE-README.txt` | 刷机备份机制详细中文说明，`cat` 即可查看 |
 | `/mnt/sdc1/downloads/` | 下载成品（默认，可改） |
 | `/mnt/sdc1/downloads/.vdcache/` | 分片缓存（跟随下载目录，不占内存 / Flash） |
+| `/mnt/sdc1/downloads/.pic_cache/` | 封面缓存（v31 起迁到数据盘，上限 512MB） |
 
-刷机备份通过 `/lib/upgrade/keep.d/luci-video-download`（OpenWrt 官方为软件包留的位置）实现，**完全不碰 `/etc/sysupgrade.conf`**（保持系统原样）。刷机升级时任务、源列表、封面缓存会被备份带回；装 / 卸 / 升级都**不会误删**这个目录里的数据。
+刷机备份通过 `/lib/upgrade/keep.d/luci-video-download`（OpenWrt 官方为软件包留的位置）实现，**完全不碰 `/etc/sysupgrade.conf`**（保持系统原样）。刷机升级时任务、源列表会被备份带回；封面缓存与下载成品在挂载数据盘上，刷机本来就不动。装 / 卸 / 升级都**不会误删**这些数据。
 
 ### 源码目录结构
 
@@ -381,7 +383,7 @@ video-download/
 ├── install.sh / bootstrap.sh / manual-install.sh / deploy-direct.sh
 ├── uninstall.sh / clean-install.sh
 ├── build-sdk.sh / build-ipk-on-router.sh
-├── luci-video-download_3.2.1-30_all.ipk
+├── luci-video-download_3.2.1-31_all.ipk
 └── 新建文本文档.txt               # 空文件（历史遗留）
 ```
 
@@ -406,12 +408,12 @@ video-download/
 │       ├── version.txt                 # 版本标记
 │       ├── .adult-default-off-v2       # 成人源迁移标记
 │       ├── SYSUPGRADE-README.txt       # 刷机说明
-│       ├── logs/<任务ID>.log           # 每任务日志
-│       └── pic_cache/<hash>            # 封面缓存（≤32MB）
+│       └── logs/<任务ID>.log           # 每任务完整日志（所有引擎都写入）
 ├── lib/upgrade/keep.d/
 │   └── luci-video-download             # 刷机备份清单（v30 起）
 └── mnt/sdc1/downloads/                 ← 下载成品（默认路径，可改）
     ├── 剧集名_源名/*.ts|mp4             # 下载成品
+    ├── .pic_cache/<hash>               # 封面缓存（≤512MB，v31 起）
     └── .vdcache/.vdparts-<任务ID>/      # 分片临时目录
         └── seg_00001.ts ...            # 分片（合并完自动删）
 ```
@@ -455,6 +457,7 @@ video-download/
 
 ## 12. 版本记录
 
+- **3.2.1-31**：修复「每任务下载日志是空的」——Python HLS 兜底 / 直链 / ffmpeg 三条路径全部写入 `<任务ID>.log`，含线路重试、分片进度、完成与失败原因，ffmpeg 日志改为追加不再截断；封面缓存从 `/usr/videodownload/pic_cache` 迁到下载目录 `.pic_cache`，上限 32MB → **512MB**，旧缓存目录原样保留不删。
 - **3.2.1-30**：刷机备份清单改用 OpenWrt 官方的 `/lib/upgrade/keep.d/luci-video-download`，**彻底不再碰 `/etc/sysupgrade.conf`**（保持系统原样）。keep.d 文件与详细文档都带完整中文说明，刷机照样保住源/任务/封面。
 - **3.2.1-29**：把 `/etc/sysupgrade.conf` 的详细中文说明**直接写进该文件本身**（安装时写一次、每次启动自愈，全是 `#` 注释不影响系统读取），打开 `cat /etc/sysupgrade.conf` 即看懂这个文件干嘛用、每行什么意思、为什么不能删 `/usr/videodownload`。
 - **3.2.1-28**：新增并随包安装 `/usr/videodownload/SYSUPGRADE-README.txt`——`/etc/sysupgrade.conf` 的详细中文使用说明（作用原理、刷机流程、验证命令、常见问题），SSH 上去 `cat` 即可查看。

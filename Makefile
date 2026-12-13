@@ -97,7 +97,7 @@ define Package/luci-video-download/postinst
 [ ! -d /mnt/sdc1/downloads ] && mkdir -p /mnt/sdc1/downloads
 # version.txt 只在首次安装(文件不存在)时写一次; 升级保留原文件, 后端从 opkg 记录读真实版本。
 mkdir -p /usr/videodownload
-[ -f /usr/videodownload/version.txt ] || echo '3.2.1-30' > /usr/videodownload/version.txt
+[ -f /usr/videodownload/version.txt ] || echo '3.2.1-31' > /usr/videodownload/version.txt
 # 刷机备份清单在 /lib/upgrade/keep.d/luci-video-download(随包装); 不碰 /etc/sysupgrade.conf。
 # 关键: LuCI 把 controller 编译缓存放 /tmp/luci-*cache, 不清理则 uhttpd 继续用旧菜单索引,
 # 表现为"装了新包但服务菜单里找不到入口"。必须先清缓存并重启 uhttpd。
