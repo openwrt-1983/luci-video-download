@@ -56,12 +56,29 @@ def get_dl_cache_dir():
 MAX_UPLOAD_FILES = 99      # 一次最多上传 99 个配置文件 (阿龙明确要求: 99 是文件个数)
 MAX_SOURCES = 9999         # 源总数上限放宽 (不再卡 99, 否则多文件导入无意义)
 
-# 版本自检: 从安装时写入的版本文件读取真实版本, 不再写死常量。
+# 版本自检: 优先从 opkg 安装记录(/usr/lib/opkg/status)读真实版本, version.txt 作为回退。
 # 血泪教训: 之前 APP_VERSION 写死 '3.2.1-7', 导致 v8~v13 装上去后 /api/version 仍显示 v7,
-# 所有人(包括我)都被误导成"装的是旧版/修复没生效", 白排错好几轮。
-# 打包脚本会把真实版本写进 /usr/videodownload/version.txt; 读不到才回退到内置值。
+# 白排错好几轮。后来又因为"升级保留数据、version.txt 不覆盖"导致版本显示停留在旧值。
+# 现在: ①先读 opkg 安装记录(权威, 随每次 opkg install 更新); ②再读 version.txt(兼容直部署);
+# ③都没有才标 unknown, 绝不假装成某个旧版本号误导排错。
 VERSION_FILE = '/usr/videodownload/version.txt'
+OPKG_STATUS = '/usr/lib/opkg/status'
 def _read_app_version():
+    # ① 权威来源: opkg 已安装包记录
+    try:
+        with open(OPKG_STATUS, encoding='utf-8', errors='replace') as f:
+            is_pkg = False
+            for line in f:
+                s = line.strip()
+                if s.startswith('Package:'):
+                    is_pkg = (s.split(':', 1)[1].strip() == 'luci-video-download')
+                elif is_pkg and s.startswith('Version:'):
+                    v = s.split(':', 1)[1].strip()
+                    if v:
+                        return v
+    except Exception:
+        pass
+    # ② 回退: 版本文件(直部署/无 opkg 记录的设备)
     try:
         with open(VERSION_FILE, encoding='utf-8') as f:
             v = f.read().strip()
@@ -69,7 +86,7 @@ def _read_app_version():
                 return v
     except Exception:
         pass
-    return '3.2.1-unknown'   # 无版本文件时明确标 unknown, 绝不假装成某个旧版本号误导排错
+    return '3.2.1-unknown'   # 无版本记录时明确标 unknown, 绝不假装成某个旧版本号误导排错
 APP_VERSION = _read_app_version()
 EPISODE_FIX_TAG = 'median-line-20261212'  # 集数修复标记: /api/version 返回, 确认真机跑的是修复版
 # ffmpeg 探测卡死看门狗(秒): OpenWrt 精简 ffmpeg 探测 m3u8 时卡在坏 h264_v4l2m2m,
@@ -2459,13 +2476,25 @@ def parse_m3u8_playlist(m3u8_url, content):
     
     return segments, any_encryption
 
-def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
+def _discard_partial_final(path):
+    """不分片直写模式取消/失败时, 删掉剧名目录里那半截 .ts, 不留残缺成品。"""
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None, no_merge=False):
     """
-    Python 纯代码下载 HLS (无需 ffmpeg):
-    1. 下载 m3u8 播放列表
-    2. 每个分片单独下载到本集临时目录 (.vdparts-<taskid>/seg_00001.ts ...)
-    3. 按原顺序合并为最终 TS, 然后删除临时目录
-    ⚠️ 如果有加密(key)，会跳过并提示安装 ffmpeg
+    Python 纯代码下载 HLS (无需 ffmpeg), 支持两种模式:
+      no_merge=False (默认, 分片下载+合并):
+        1. 下载 m3u8 播放列表
+        2. 每个分片下到本集临时目录 (.vdparts-<taskid>/seg_00001.ts ...)
+        3. 全部下完后按原顺序合并为最终 TS, 删除临时目录
+      no_merge=True (不分片直写, 老方式):
+        每个分片下载+解密后【直接追加写入最终 .ts】, 不落临时分片目录、不做合并步骤。
+        边下边写最终文件, 进度照常更新; 最终目录里只有一个 .ts 成品。
+    AES-128 加密分片内建解密(openssl 优先), 两种模式都支持。
     """
     print(f"[Python 🐍] 下载 HLS: {m3u8_url[:80]}")
     update_task(task_id, status='downloading', last_update=time.strftime('%H:%M:%S'))
@@ -2551,7 +2580,13 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
         return
 
     ensure_dir(temp_dir)
-    print(f"[Python 📋] 共 {len(segments)} 个分片, 加密={any_encryption}, 临时目录: {temp_dir}")
+    print(f"[Python 📋] 共 {len(segments)} 个分片, 加密={any_encryption}, "
+          f"模式={'不分片直写' if no_merge else '分片+合并'}, 临时目录: {temp_dir}")
+    # 不分片直写: 先建空最终文件, 每片下载+解密后立即追加进去(只留一个 .ts 成品)。
+    if no_merge:
+        ensure_dir(os.path.dirname(safe_path))
+        with open(safe_path, 'wb'):
+            pass
 
     total = len(segments)
     downloaded = 0
@@ -2567,10 +2602,14 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
             seg_iv = seg.get('key_iv') if isinstance(seg, dict) else None
             if is_cancelled(task_id):   # 用户取消 → 停下载
                 cleanup_temp_dir(temp_dir)
+                if no_merge:
+                    _discard_partial_final(safe_path)
                 print(f"[Python HLS 🛑] 已取消: {task_id}")
                 return
             if not wait_if_paused(task_id):   # 暂停则挂起; 暂停中被取消则退出
                 cleanup_temp_dir(temp_dir)
+                if no_merge:
+                    _discard_partial_final(safe_path)
                 print(f"[Python HLS 🛑] 暂停中被取消: {task_id}")
                 return
             seg_path = os.path.join(temp_dir, 'seg_%05d.ts' % i)
@@ -2596,7 +2635,15 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
                     print(f"[Python ⚠️] 分片 {i} 解密失败: {de}")
                     continue
             downloaded += 1
-            total_bytes += os.path.getsize(seg_path)
+            seg_size = os.path.getsize(seg_path)
+            total_bytes += seg_size
+            # 不分片直写: 该片(已解密)立即追加到最终 .ts, 不留分片、后面跳过合并。
+            if no_merge:
+                try:
+                    with open(seg_path, 'rb') as _sf, open(safe_path, 'ab') as _ff:
+                        shutil.copyfileobj(_sf, _ff, 1024 * 1024)
+                except Exception as ae:
+                    print(f"[Python ⚠️] 分片 {i} 追加到最终文件失败: {ae}")
 
             progress = round((downloaded / total) * 100, 1)
             now = time.time()
@@ -2613,18 +2660,22 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
                            last_update=time.strftime('%H:%M:%S'))
 
         if downloaded > 0:
-            # 4. 按播放列表原顺序合并; 缺片跳过, 不插入空文件破坏时间戳
-            update_task(task_id, status='merging',
-                        last_update=time.strftime('%H:%M:%S'))
-            ensure_dir(os.path.dirname(safe_path))
-            with open(safe_path, 'wb') as out:
-                for i in range(total):
-                    seg_path = os.path.join(temp_dir, 'seg_%05d.ts' % i)
-                    if not os.path.exists(seg_path):
-                        continue
-                    with open(seg_path, 'rb') as f:
-                        shutil.copyfileobj(f, out, 1024 * 1024)
-            size = os.path.getsize(safe_path)
+            if no_merge:
+                # 不分片直写: 内容已在下载循环里逐片追加完毕, 跳过合并步骤。
+                size = os.path.getsize(safe_path)
+            else:
+                # 4. 按播放列表原顺序合并; 缺片跳过, 不插入空文件破坏时间戳
+                update_task(task_id, status='merging',
+                            last_update=time.strftime('%H:%M:%S'))
+                ensure_dir(os.path.dirname(safe_path))
+                with open(safe_path, 'wb') as out:
+                    for i in range(total):
+                        seg_path = os.path.join(temp_dir, 'seg_%05d.ts' % i)
+                        if not os.path.exists(seg_path):
+                            continue
+                        with open(seg_path, 'rb') as f:
+                            shutil.copyfileobj(f, out, 1024 * 1024)
+                size = os.path.getsize(safe_path)
             cleanup_temp_dir(temp_dir)
             update_task(task_id, status='completed', progress=100,
                        file_size=size, output_path=safe_path,
@@ -2634,6 +2685,8 @@ def download_hls_python(m3u8_url, output_path, task_id, temp_dir=None):
                 update_task(task_id, output_path=safe_path)
         else:
             cleanup_temp_dir(temp_dir)
+            if no_merge:
+                _discard_partial_final(safe_path)
             update_task(task_id, status='failed', error='所有分片下载失败')
 
     except Exception as e:
@@ -2743,7 +2796,7 @@ def _episode_key(name):
         return 'num' + str(int(m.group(1)))
     return None
 
-def start_download(url, name, download_dir=None, engine='auto', folder=None, resolve_share=True, alt_urls=None):
+def start_download(url, name, download_dir=None, engine='auto', folder=None, resolve_share=True, alt_urls=None, no_merge=False):
     """
     启动下载任务
     引擎选择:
@@ -2830,6 +2883,7 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
         'engine': engine_used, 'output_path': output_path,
         'folder': safe_folder or '',   # 存原始文件夹名, 供"全部开始"重试时精确还原目录
         'is_m3u8': is_m3u8,
+        'no_merge': bool(no_merge),   # 不分片直写模式(边下边写最终.ts, 不留分片目录、不合并)
         'alt_urls': [u for u in (alt_urls or []) if u and u != url],  # 备用线路URL, 失败自动重试
         'status': 'pending', 'progress': 0, 'speed': '0 B/s',
         'file_size': 0, 'download_seconds': 0,
@@ -2838,11 +2892,12 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
         'error': '',
     }
     
-    # 批量建 67 个任务时每个都要 insert, 必须原子化(锁内 load+insert+save),
+    # 批量建 67 个任务时每个都要 append, 必须原子化(锁内 load+append+save),
     # 否则和已启动的下载线程 update_task 互相覆盖
+    # 用 append 而非 insert(0): 任务按添加顺序从上往下排(先加的在上), 不倒序。
     with TASKS_LOCK:
         tasks = load_tasks()
-        tasks.insert(0, task)
+        tasks.append(task)
         save_tasks(tasks)
 
     # 启动下载线程 —— 先申请并发槽位, 拿到才开始下载, 拿不到排队(queued)
@@ -2887,7 +2942,9 @@ def start_download(url, name, download_dir=None, engine='auto', folder=None, res
                         if rnd == 'ffmpeg':
                             download_with_ffmpeg(try_url, output_path, task_id, temp_dir=temp_dir)
                         elif rnd == 'python' and is_m3u8:
-                            download_hls_python(try_url, output_path, task_id, temp_dir=temp_dir)
+                            # no_merge: 不分片直写模式, 边下边写最终.ts、不落分片目录、不合并
+                            download_hls_python(try_url, output_path, task_id, temp_dir=temp_dir,
+                                                no_merge=bool(task.get('no_merge')))
                         else:
                             download_file_python(try_url, output_path, task_id, temp_dir=temp_dir)
                     except Exception as e:
@@ -3173,6 +3230,17 @@ class Handler(BaseHTTPRequestHandler):
             running = [t for t in tasks if t['status'] in ('downloading','pending','queued','paused','merging')]
             done = [t for t in tasks if t['status'] == 'completed']
             failed = [t for t in tasks if t['status'] in ('failed','cancelled')]
+            # 任务列表排序(前端直接按返回顺序渲染):
+            #   1) 按状态优先级分组: 进行中/等待(0) > 暂停(1) > 完成(2) > 失败/取消(3)
+            #      —— 取消/暂停后不再"往下沉到底再从头部冒出来", 而是稳定归到对应分组;
+            #         正在下载的任务永远排在最上面。
+            #   2) 同组内按 added_time 升序: 先加的在上, 从上往下顺序, 不倒序。
+            _order = {'downloading':0,'merging':0,'pending':0,'queued':0,
+                      'paused':1,'completed':2,'failed':3,'cancelled':3}
+            tasks = sorted(tasks, key=lambda t: (
+                _order.get(t.get('status'), 4),
+                str(t.get('added_time', ''))
+            ))
             return {"tasks": tasks, "running": len(running), "completed": len(done), "failed": len(failed)}
         
         elif path == '/api/log':
@@ -3538,13 +3606,15 @@ class Handler(BaseHTTPRequestHandler):
             name = data.get('name', '').strip()
             engine = data.get('engine', 'auto')
             folder = str(data.get('folder', '') or '').strip()
+            no_merge = bool(data.get('no_merge', False))
             if not url:
                 return {"success": False, "error": "URL必填"}
             try:
                 url = urllib.parse.unquote(url)
             except Exception:
                 pass
-            task, err = start_download(url, name or 'unknown', engine=engine, folder=folder)
+            task, err = start_download(url, name or 'unknown', engine=engine, folder=folder,
+                                       no_merge=no_merge)
             if err:
                 return {"success": False, "error": err}
             return {"success": True, "task": task}
@@ -3554,6 +3624,7 @@ class Handler(BaseHTTPRequestHandler):
             if not episodes:
                 return {"success": False, "error": "episodes required"}
             folder = str(data.get('folder', '') or '').strip()
+            no_merge = bool(data.get('no_merge', False))
             created = []
             errors = []
             skipped_dup = 0
@@ -3574,7 +3645,8 @@ class Handler(BaseHTTPRequestHandler):
                     ep.get('url', ''), nm,
                     folder=folder or str(ep.get('folder', '') or '').strip(),
                     resolve_share=False,
-                    alt_urls=ep.get('alt_urls', [])
+                    alt_urls=ep.get('alt_urls', []),
+                    no_merge=no_merge
                 )
                 if task:
                     created.append(task)

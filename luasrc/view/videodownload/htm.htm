@@ -569,11 +569,16 @@
       <h4 style="font-size:14px;margin-bottom:10px;">📺 剧集列表 <span id="vd-modal-count" style="font-weight:normal;color:#9ca3af;font-size:12px;"></span></h4>
       <div id="vd-modal-ep" class="vd-ep-list">加载中...</div>
     </div>
-    <div class="vd-modal-foot">
-      <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('all')">全选</button>
-      <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('none')">取消</button>
-      <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('hls')">只选HLS</button>
-      <button class="vd-btn vd-btn-primary" id="vd-ep-batch-btn" onclick="vdEpBatchDownload()">⬇️ 批量下载选中</button>
+    <div class="vd-modal-foot" style="flex-direction:column;align-items:stretch;gap:12px;">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('all')">全选</button>
+        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('none')">取消</button>
+        <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdEpSelect('hls')">只选HLS</button>
+      </div>
+      <div style="display:flex;gap:12px;">
+        <button class="vd-btn vd-btn-primary" style="flex:1;" id="vd-ep-batch-btn" onclick="vdEpBatchDownload(false)" title="逐片下载到临时目录, 全部完成后合并成一个 .ts（稳）">🧩 分片下载</button>
+        <button class="vd-btn vd-btn-success" style="flex:1;" id="vd-ep-batch-nomerge-btn" onclick="vdEpBatchDownload(true)" title="逐片下载+解密后直接写入最终 .ts, 不落临时分片、不合并（快）">⚡ 不分片下载</button>
+      </div>
     </div>
   </div>
 </div>
@@ -1243,8 +1248,10 @@ async function vdShowDetail(vodId, sourceId, item, line){
   const r = await vdApi('GET', url);
   if(r.detail){
     const d = r.detail;
-    // 记住剧名: 下载时按它建一级文件夹, 各集都归到同一个目录下
-    vdCurrentFolder = (d.vod_name || item.name || '').trim();
+    // 记住归类文件夹: 剧名_源名。不同源下同一部剧时文件夹名不同, 不会互相覆盖。
+    const _baseName = (d.vod_name || item.name || '').trim();
+    const _srcName = (r.source_name || item.source_name || '').trim();
+    vdCurrentFolder = _srcName ? (_baseName + '_' + _srcName) : _baseName;
     document.getElementById('vd-modal-title').textContent = (d.vod_name||item.name) + ' - ' + (d.type_name||'');
     document.getElementById('vd-modal-detail').innerHTML = 
       '<div style="display:flex;gap:14px;">' +
@@ -1325,8 +1332,10 @@ async function vdOneDownload(i){
   }
 }
 
-async function vdEpBatchDownload(){
-  const btn = document.getElementById('vd-ep-batch-btn');
+async function vdEpBatchDownload(noMerge){
+  noMerge = !!noMerge;
+  const btn = document.getElementById(noMerge ? 'vd-ep-batch-nomerge-btn' : 'vd-ep-batch-btn');
+  const btnLabel = noMerge ? '⚡ 不分片下载' : '🧩 分片下载';
   const chosen = [];
   vdEpisodes.forEach((ep,i)=>{
     const cb = document.getElementById('vd-ep-'+i);
@@ -1338,13 +1347,14 @@ async function vdEpBatchDownload(){
   try{
     const r = await vdApi('POST','/api/download-batch',{
       episodes:chosen.map(e=>({url:e.url,name:e.name+' - '+e.source,alt_urls:e.alt_urls||[]})),
-      folder:vdCurrentFolder
+      folder:vdCurrentFolder,
+      no_merge:noMerge
     });
     if(r && r.success){
       const fail = r.failed || 0;
       const dup = r.skipped_duplicate || 0;
       document.getElementById('vd-modal').classList.remove('show');
-      alert('✅ 已添加 ' + (r.count||0) + ' 个任务'
+      alert('✅ 已添加 ' + (r.count||0) + ' 个' + (noMerge?'[不分片]':'[分片]') + '任务'
         + (dup ? '\n🔁 已自动跳过 ' + dup + ' 个重复集（同一集的多条线路只下一遍）' : '')
         + (fail ? '\n⚠️ ' + fail + ' 集添加失败：' + (r.errors||[]).join('；') : ''));
       vdTab('tasks');
@@ -1354,7 +1364,7 @@ async function vdEpBatchDownload(){
   }catch(e){
     alert('❌ 批量下载异常: ' + (e.message||e));
   }finally{
-    if(btn){ btn.disabled=false; btn.textContent='⬇️ 批量下载选中'; }
+    if(btn){ btn.disabled=false; btn.textContent=btnLabel; }
   }
 }
 

@@ -1,0 +1,17 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+
+# 升级/重装前只停进程, 不再删除任何运行数据。
+# /usr/videodownload 里的任务/搜索历史/封面缓存/源列表/version.txt 全部保留,
+# 升级后原样继续使用 (用户明确要求: 安装后不清空这里面的任何东西)。
+killall video_downloader.py 2>/dev/null || true
+
+# 保留下载分片缓存 .vdcache, 正在下载的任务升级后可续传。
+# 注意: 分片缓存跟随下载目录, 不在 /usr/videodownload。
+
+# sysupgrade 备份条目: 确保存在(幂等), 不再删除。
+grep -q '^/usr/videodownload$' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/videodownload' >> /etc/sysupgrade.conf
+
+# 清 LuCI 缓存, 避免装完菜单/视图还用旧索引。
+rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache* 2>/dev/null
+exit 0

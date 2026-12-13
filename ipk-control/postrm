@@ -1,0 +1,16 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+[ "$1" = "remove" ] || exit 0
+
+# postrm 阶段 init 脚本可能已被删, 不能调用; 直接 kill 防旧线程回写。
+killall video_downloader.py 2>/dev/null || true
+
+# 卸载/重装都不删运行数据: tasks.json / 搜索历史 / pic_cache /
+# videodownload_sources.json / version.txt 全部保留在 /usr/videodownload。
+# 用户明确要求: 安装后不清空这里面的任何东西。
+# 保留 sysupgrade.conf 备份条目, 刷机后仍能恢复这些数据。
+# 保留下载分片缓存 .vdcache, 便于装回后续传未完成任务。
+
+# 只清 LuCI 缓存, 让菜单/视图立即失效。
+rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache* 2>/dev/null
+exit 0

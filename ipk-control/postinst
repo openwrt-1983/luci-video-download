@@ -1,0 +1,27 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+LOG=/tmp/videodownload-install.log
+: > "$LOG"
+[ ! -d /mnt/sdc1/downloads ] && mkdir -p /mnt/sdc1/downloads
+
+# 运行数据目录必须存在, 但绝不覆盖/清空里面的任何文件。
+# version.txt 只在首次安装(文件不存在)时写一次; 升级时保留原文件,
+# 后端 APP_VERSION 已改为优先从 opkg 安装记录读取, 不依赖这里的新旧。
+mkdir -p /usr/videodownload
+if [ ! -f /usr/videodownload/version.txt ]; then
+    echo '3.2.1-22' > /usr/videodownload/version.txt
+fi
+
+# 幂等确保 sysupgrade 备份条目存在。
+grep -q '^/usr/videodownload$' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/videodownload' >> /etc/sysupgrade.conf
+
+# 清 LuCI 缓存(老 controller 字节码/菜单索引), 否则新 controller 不生效。
+rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache* 2>/dev/null
+/etc/init.d/uhttpd restart >>"$LOG" 2>&1
+/etc/init.d/videodownload enable >>"$LOG" 2>&1
+/etc/init.d/videodownload restart >>"$LOG" 2>&1 || /etc/init.d/videodownload start >>"$LOG" 2>&1
+sleep 1
+ps | grep -q '[v]ideo_downloader.py' || /etc/init.d/videodownload restart >>"$LOG" 2>&1
+if ps | grep -q '[v]ideo_downloader.py'; then echo "OK: backend running" >>"$LOG"; else echo "FAIL: backend NOT running, check: logread | grep video_downloader" >>"$LOG"; fi
+echo "postinst done $(date)" >>"$LOG"
+exit 0

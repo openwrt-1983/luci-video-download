@@ -1,0 +1,6 @@
+#!/bin/sh
+[ -n "${IPKG_INSTROOT}" ] && exit 0
+/etc/init.d/videodownload stop 2>/dev/null
+/etc/init.d/videodownload disable 2>/dev/null
+killall video_downloader.py 2>/dev/null || true
+exit 0

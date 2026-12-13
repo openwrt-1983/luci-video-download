@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-video-download
 PKG_VERSION:=3.2.1
-PKG_RELEASE:=19
+PKG_RELEASE:=22
 
 PKG_MAINTAINER:=openwrt-1983
 PKG_LICENSE:=MIT
