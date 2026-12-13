@@ -156,17 +156,50 @@ opkg install luci-video-download_新版本_all.ipk
 
 升级**不会清空** `/usr/videodownload` 里的任务、源列表、封面缓存，也不会动下载好的成品；后端会重启加载新代码。版本号从 opkg 安装记录读取，页面显示的永远是真实安装版本。
 
-### 4.4 其它部署方式
+### 4.4 源码目录的脚本逐个说明
 
-源码目录还提供几个脚本，适合不想打包 ipk 的场景：
+源码根目录里有一批 `.sh` 脚本，是项目迭代过程中积累的安装 / 部署 / 编译 / 卸载工具。**日常使用只需要 4.2 的 ipk 安装方式，这些脚本平时用不到**；它们 mostly 是开发调试和历史遗留。下面按用途逐个说明，并注明哪些已过时。
 
-| 脚本 | 用途 |
+#### 一、安装类（把程序装到路由器）
+
+| 脚本 | 作用 | 怎么用 / 什么时候用 |
+|---|---|---|
+| `install.sh` | **本地源码安装**。从脚本所在目录读取 `files/`、`luasrc/`、`root/` 下的源码，先装依赖（python3 + ffmpeg + luci-base），再拷贝到 OpenWrt 标准路径，写 2 个默认源，建下载目录，最后启动服务。 | 在路由器的源码目录里执行 `sh install.sh`。适合源码已拷到路由器、不想打包的场景。⚠️ 脚本内下载目录写死 `/mnt/sdb1/downloads`（旧路径），和你现在的 `/mnt/sdc1/downloads` 不一致，用前要改，或装完到设置里改下载目录。 |
+| `bootstrap.sh` | **一键在线安装**。和 `install.sh` 类似，但源码是从 GitHub 仓库在线下载（`wget`/`curl`），不用先把源码拷到路由器。装依赖 → 下载 5 个核心文件 → 装到标准路径 → 启服务。 | 在路由器上执行 `wget -O - <仓库地址>/bootstrap.sh | sh`。⚠️ 同样是旧路径 `/mnt/sdb1/downloads` 和旧源位置 `/etc/config/videodownload_sources.json`，属于早期引导脚本，现在已经不推荐，用 ipk 更稳妥。 |
+| `manual-install.sh` | **手动解包 ipk 安装**。不走 opkg，自己用 `ar x` 解开 ipk，手动把里面的文件拷到标准路径，再执行包内 `postinst`、启动服务。 | 用于 opkg 不可用、或想看 ipk 里到底装了什么的场合。⚠️ 脚本里 ipk 文件名写死 `3.2.0-1` 版（`manual-install.sh` 第 25 行），用当前版本前要改这个路径。 |
+
+#### 二、部署类（开发调试最常用）
+
+| 脚本 | 作用 | 怎么用 / 什么时候用 |
+|---|---|---|
+| `deploy-direct.sh` | **免编译直部署**。有 SSH 权限就直接把源码文件传到路由器标准路径并启服务，完全不用打包 ipk。路径与 Makefile 完全一致（含 `/usr/videodownload`、下载盘 `.vdcache`、keep.d 备份清单）。远程模式靠 python3 + paramiko（脚本会自动检测安装），本地模式只要系统自带的 `cp`/`mkdir`。 | 两种用法：① 开发机上远程推：`bash deploy-direct.sh <设备IP> [用户] [密码]`，例 `bash deploy-direct.sh 192.168.1.251 root admin`；② 设备本地跑：`bash deploy-direct.sh --local`。适合改完代码想立刻验证、不想重新打包的开发调试。**这是这批脚本里路径最新、最推荐的一个。** |
+
+#### 三、编译 / 打包类（生成 ipk）
+
+| 脚本 | 作用 | 怎么用 / 什么时候用 |
+|---|---|---|
+| `build-sdk.sh` | **用 OpenWrt SDK 正式编译**。 Versions 从 Makefile 动态读取（不用手改脚本），6 步：同步源码到 SDK 包目录 → 校验 → 清旧产物和损坏的 scan 缓存 → `make compile` → 产物归位到源码目录（统一改名 `_all.ipk`）→ 打印 SHA256。遵守"只留最新版本、删旧包"的规则。 | 在有 OpenWrt SDK 的 Ubuntu 编译机上 `bash build-sdk.sh`。⚠️ 当前这个开发环境里 SDK 的 `touch`/`prepare-tmpinfo` 会卡住，编不了，实际发版走的是内存重打包；脚本本身保留作为标准编译途径。 |
+| `build-ipk-on-router.sh` | **在路由器本机打 ipk**。不依赖 SDK：从 GitHub 下载源码 → 设权限 → 写 `DEBIAN/control`、`postinst`、`prerm` → 按 OpenWrt 官方格式（gzip 外层 + tar 容器，**不是 Debian ar**，ar 包 opkg 不认）打包 → 验证 → 可选直接安装。 | 在路由器上 `wget -O - <仓库地址>/build-ipk-on-router.sh | sh`。⚠️ 版本号写死 `3.2.1-1`，且不带最新的 keep.d / 中文说明文件，属于老打包脚本，仅作参考。 |
+
+#### 四、卸载 / 清理类
+
+| 脚本 | 作用 | 怎么用 / 什么时候用 |
+|---|---|---|
+| `uninstall.sh` | **卸载插件**。停服务 → opkg 卸载 → 删程序文件和 LuCI 缓存 → 重启界面。**关键：用户数据一律保留**——`/usr/videodownload` 里的源列表、任务、封面、搜索历史、版本文件，下载成品和分片缓存，以及 keep.d 备份条目都不删。误卸载再装回，数据原样还在。 | `sh uninstall.sh`。符合"重装不清空数据"的要求，是推荐的卸载方式。 |
+| `clean-install.sh` | **彻底清理后重装**。停服 → opkg 卸载 → 删掉程序文件、主配置和源配置、LuCI 缓存 → 装依赖 → 装你指定的 ipk → 启服务 → 调 API 验证。比 `uninstall.sh` 狠得多。 | `sh clean-install.sh <IPK路径>`，不传参默认 `/tmp/luci-video-download_3.2.1-1_x86_64.ipk`（旧名，要按实际改）。⚠️ **会删 `/etc/config/videodownload` 和源配置**，只有想完全从头开始时才用；一般升级直接 opkg install 覆盖即可，不要碰这个。 |
+
+#### 五、ipk-control/ 目录（打包时的控制脚本，不是手动运行的）
+
+这些文件不是给你直接执行的，而是打 ipk 时写进包的控制脚本源码：
+
+| 文件 | 作用 |
 |---|---|
-| `deploy-direct.sh <IP> <用户> <密码>` | SSH 直接把源码推到路由器的标准路径并启服务（OpenWrt 21-24 通用） |
-| `build-sdk.sh` | 用 OpenWrt SDK 正式编译 ipk（需 SDK 环境） |
-| `build-ipk-on-router.sh` | 在路由器本机打包 |
-| `install.sh` / `manual-install.sh` / `bootstrap.sh` | 安装 / 手动安装 / 引导 |
-| `uninstall.sh` / `clean-install.sh` | 卸载 / 干净重装 |
+| `control` | 包的元信息：包名、版本、架构（`all`）、依赖、维护者、描述。opkg 靠它识别版本和依赖。 |
+| `conffiles` | 声明 `/etc/config/videodownload` 为配置文件，opkg 升级时会保留用户改过的配置。 |
+| `preinst` / `postinst` | 安装前 / 安装后执行的脚本。`postinst` 负责写版本标记、清 LuCI 缓存、启服务、放好 keep.d 中文说明。 |
+| `prerm` / `postrm` | 卸载前 / 卸载后执行的脚本。只停服务、删程序文件，**不清空运行数据**。 |
+
+> 小结：**普通用户装 / 卸 / 升级只用 Releases 的 ipk + opkg，别碰这些脚本**；开发调试用 `deploy-direct.sh`；其余安装 / 打包脚本多为历史遗留，路径或版本写死，已在上面逐条标出，用前务必核对。
 
 ---
 
@@ -306,11 +339,20 @@ LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、
 ├── root/etc/
 │   ├── config/videodownload      # 默认 UCI 配置
 │   └── init.d/videodownload      # 启动脚本
-├── ipk-control/                  # ipk 控制脚本源码（control / preinst / postinst 等）
-├── *.sh                          # 编译 / 部署 / 安装脚本
+├── ipk-control/                  # ipk 控制脚本源码（见 4.4 第五节）
+├── install.sh                    # 本地源码安装（旧路径，见 4.4）
+├── bootstrap.sh                  # 在线一键安装（历史遗留，见 4.4）
+├── manual-install.sh             # 手动解包 ipk 安装（见 4.4）
+├── deploy-direct.sh              # 免编译直部署（开发推荐，见 4.4）
+├── uninstall.sh                  # 卸载，保留数据（见 4.4）
+├── clean-install.sh              # 彻底清理重装，会删配置（见 4.4）
+├── build-sdk.sh                  # SDK 正式编译 ipk（见 4.4）
+├── build-ipk-on-router.sh        # 路由器本机打包（历史遗留，见 4.4）
 ├── 规矩/                         # 开发过程文档（变更记录、调试记录、构建说明等）
 └── README.md                     # 本文档
 ```
+
+各脚本的详细作用、用法和注意事项见 [4.4 源码目录的脚本逐个说明](#44-源码目录的脚本逐个说明)。
 
 ---
 
@@ -372,6 +414,7 @@ LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、
 - **版本号**：`MAJOR.MINOR.PATCH-revision`，对应 Makefile 的 `PKG_VERSION` 与 `PKG_RELEASE`、`ipk-control/control` 的 `Version`、`ipk-control/postinst` 写入的版本串，四处要一致。
 - **正式编译**：`build-sdk.sh` 用 OpenWrt SDK 编译（产物是 gzip 压缩的 tar 包，busybox opkg 只认这种格式；Debian `ar` 手工包会报 Malformed）。
 - **快速部署**：`deploy-direct.sh <IP> <用户> <密码>` 通过 SSH 直接推送源码到标准路径并启服务，免去编译，适合开发调试。
+- **所有脚本的逐个说明**（安装 / 部署 / 编译 / 卸载 / 控制脚本，含过时提醒）：见 [4.4](#44-源码目录的脚本逐个说明)。
 - 更多构建细节见 `规矩/BUILD.md`、`规矩/RELEASE.md`、`规矩/ADR.md`。
 
 ---
