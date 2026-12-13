@@ -44,6 +44,9 @@ TASK_FILE = os.path.join(STATE_DIR, "tasks.json")
 LOG_DIR = os.path.join(STATE_DIR, "logs")
 PIC_CACHE_DIR = os.path.join(STATE_DIR, "pic_cache")
 SOURCES_FILE = os.path.join(STATE_DIR, "videodownload_sources.json")   # 源列表: 归置到 /usr/videodownload
+# 一次性迁移标记: 把历史遗留"默认 enabled=True"的成人源改成默认禁用(默认不勾选)。
+# 只执行一次; 之后成人源启用状态完全由搜索页🔞勾选框管理, 不再被这里覆盖。
+ADULT_OFF_MIGRATED_FLAG = os.path.join(STATE_DIR, ".adult-default-off-v2")
 LEGACY_SOURCES_FILE = "/etc/config/videodownload_sources.json"        # 旧路径: 启动时自动迁入新路径
 DEFAULT_DOWNLOAD_PATH = "/mnt/sdc1/downloads"
 DL_CACHE_SUBDIR = ".vdcache"                                 # 下载缓存目录名, 位于下载盘根下
@@ -385,6 +388,20 @@ def load_sources():
                     if new_su != s['search_url']:
                         s['search_url'] = new_su
                         fixed = True
+            # 一次性迁移: 历史导入的成人源默认 enabled=True, 导致搜索页🔞勾选框
+            # 一打开就是勾上的。这里在新版首次加载时把成人源统一禁用一次(默认不勾选),
+            # 只做一次; 之后用户是否勾选完全由 /api/adult-enabled 管理, 不再强制。
+            if not os.path.exists(ADULT_OFF_MIGRATED_FLAG):
+                for s in sources:
+                    if isinstance(s, dict) and is_adult_source(s):
+                        if s.get('enabled', True):
+                            s['enabled'] = False
+                            fixed = True
+                try:
+                    with open(ADULT_OFF_MIGRATED_FLAG, 'w') as _f:
+                        _f.write('1')
+                except Exception:
+                    pass
             if fixed:
                 save_sources(sources)   # 回写, 一次修复永久生效
             return sources
@@ -727,7 +744,9 @@ def import_subscription(sub_url):
         new_src = {
             "id": src_id,
             "name": name,
-            "enabled": True,
+            # 成人源默认禁用(红, 不参与搜索), 与搜索页🔞勾选框"默认不勾"一致;
+            # 用户勾选后由 /api/adult-enabled 统一启用。非成人源默认启用。
+            "enabled": not adult_flag,
             "search_url": search_url,
             "detail_url": detail_url,
             "timeout": 10,
@@ -873,7 +892,8 @@ def import_config_content(content, name_prefix=None):
         new_src = {
             "id": "src_" + _gen_id(),
             "name": name,
-            "enabled": True,
+            # 成人源默认禁用(默认不勾选), 由搜索页🔞开关统一启用; 非成人源默认启用。
+            "enabled": not adult_flag,
             "search_url": su,
             "detail_url": du,
             "timeout": 10,

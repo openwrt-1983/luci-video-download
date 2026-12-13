@@ -440,10 +440,23 @@
 
   <!-- ============ 5. 实时日志 ============ -->
   <div id="vd-tab-logs" style="display:none;">
+    <!-- 总下载速度: 醒目大卡片, 汇总所有正在下载任务的实时速度 -->
+    <div class="vd-panel" style="background:linear-gradient(135deg,#1d4ed8 0%,#3b82f6 100%);color:#fff;border:none;">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+        <div>
+          <div style="font-size:14px;opacity:.85;letter-spacing:1px;">🚀 当前总下载速度</div>
+          <div id="vd-total-speed" style="font-size:42px;font-weight:800;line-height:1.15;margin-top:2px;text-shadow:0 2px 6px rgba(0,0,0,.2);">0 B/s</div>
+        </div>
+        <div style="text-align:right;">
+          <div id="vd-total-speed-tasks" style="font-size:13px;opacity:.95;">📥 0 个任务下载中</div>
+          <div style="font-size:11px;opacity:.7;margin-top:4px;">每 2 秒自动更新</div>
+        </div>
+      </div>
+    </div>
     <div class="vd-panel">
       <div class="vd-toolbar">
         <span style="font-size:13px;color:#6b7280;">🔄 每 2 秒自动刷新</span>
-        <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdLoadLogs()">🔄 立即刷新</button>
+        <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdLoadLogs();vdLoadSpeedMonitor()">🔄 立即刷新</button>
         <button class="vd-btn vd-btn-sm vd-btn-gray" onclick="vdToggleAutoLog()" id="vd-log-auto-btn">⏸ 暂停自动</button>
         <button class="vd-btn vd-btn-sm vd-btn-success" onclick="vdCopyLogs()" title="把当前日志以纯文本复制到剪贴板">📋 一键复制</button>
         <button class="vd-btn vd-btn-sm vd-btn-primary" onclick="vdExportLogs()" title="把当前日志导出为 .txt 文件">💾 一键导出</button>
@@ -520,7 +533,7 @@
         </div>
       </div>
       <div class="vd-savebar">
-        <div class="vd-savebar-hint">✅ 上面这些设置<b>全部改完后，点右下角一个「保存全部设置」就行</b>，不用逐个保存。<br>保存后立即生效，下载分片缓存跟随下载目录，存在硬盘上。</div>
+        <div class="vd-savebar-hint">✅ 上面这些设置<b>全部改完后，点右下角一个「保存全部设置」就行</b>，不用逐个保存。<br><b>生效时机：</b>下载方式/并发数/缓存上限/严格匹配/下载目录 → 保存后立即生效（正在下载的任务下一集或重新搜索后应用）；限速/FFmpeg线程 → 对新开始的任务生效，正在下载的需重新开始；API端口 → 保存后自动重启后端生效。</div>
         <div class="vd-savebar-btns">
           <button class="vd-btn vd-btn-gray vd-btn-sm" onclick="vdRestart()">🔄 重启后端</button>
           <button class="vd-btn vd-btn-success vd-save-main" onclick="vdSaveConfig()">💾 保存全部设置</button>
@@ -652,6 +665,7 @@ let vdEpisodes = [];
 let vdCurrentFolder = ''; // 当前详情的剧名, 下载时作为一级归类文件夹名
 let vdSources = [];
 let vdSelectedSrcs = null; // null=全部启用
+let vdCurrentPort = '';    // 页面加载时后端的实际端口; 保存时对比, 端口变更要重启后端才生效
 
 // ========== 基础 API ==========
 async function vdApi(method, ep, data){
@@ -1611,7 +1625,9 @@ async function vdLoadConfig(){
     document.getElementById('vd-cfg-path').value = cleanPath(r.config.download_path) || '/mnt/sdc1/downloads';
     // 强制显性 8899: 后端没返回有效数字端口时一律显示 8899, 不让框为空
     const pv = String(r.config.api_port || '');
-    document.getElementById('vd-cfg-port').value = /^\d+$/.test(pv) ? pv : '8899';
+    const shownPort = /^\d+$/.test(pv) ? pv : '8899';
+    document.getElementById('vd-cfg-port').value = shownPort;
+    vdCurrentPort = shownPort;   // 记住当前生效端口, 供保存时判断是否要重启后端
     // 先清空所有 option 的选中, 再选中匹配值, 防止旧选中项残留导致显示错
     const setSel = (id,val)=>{
       const s=document.getElementById(id);
@@ -1684,12 +1700,26 @@ async function vdSaveConfig(){
     }
     cfg.max_concurrent_downloads = String(n);
   }
+  const portChanged = vdCurrentPort && String(cfg.api_port) !== String(vdCurrentPort);
   const r = await vdApi('POST','/api/config',cfg);
   if(r.success){
     let msg = '✅ 保存成功';
     if(r.dl_cache_msg) msg += '\n💾 ' + r.dl_cache_msg;
+    if(portChanged){
+      // API 端口改了必须重启后端才会监听新端口: LuCI 代理读 UCI 会立刻指向新端口,
+      // 但后端进程还监听旧端口, 不重启就会"保存后页面全报错"。这里自动重启补齐。
+      msg += '\n\n🔌 API 端口从 ' + vdCurrentPort + ' 改为 ' + cfg.api_port
+           + '，正在自动重启后端让新端口生效（约 2 秒，期间页面会短暂无法访问）…';
+      vdCurrentPort = String(cfg.api_port);
+    }
     alert(msg);
-    vdLoadConfig();  // 回显最新生效值
+    if(portChanged){
+      fetch('<%=luci.dispatcher.build_url("admin", "services", "videodownload", "start")%>')
+        .then(()=>{ setTimeout(()=>{ vdCheckSystem && vdCheckSystem(); }, 2500); })
+        .catch(()=>{});
+    }else{
+      vdLoadConfig();  // 回显最新生效值
+    }
   }else{
     const detail = r.error || (typeof r === 'string' ? r : '');
     alert('❌ 保存失败' + (detail ? '：' + String(detail).slice(0,200) : ''));
@@ -1807,8 +1837,35 @@ async function vdUpdateLogFilter(){
     running.map(t => `<option value="${t.id}" ${t.id===cur?'selected':''}>${t.name} [${t.status}]</option>`).join('');
 }
 
+// 把后端 format_speed 生成的字符串(如 "1.2 MB/s")还原为字节/秒, 用于汇总总速度
+function vdSpeedToBps(s){
+  const m = String(s || '').match(/([\d.]+)\s*(B|KB|MB|GB|PB)\/s/i);
+  if(!m) return 0;
+  const u = m[2].toUpperCase();
+  const mult = u==='PB' ? 1125899906842624 :
+               u==='GB' ? 1073741824 :
+               u==='MB' ? 1048576 :
+               u==='KB' ? 1024 : 1;
+  return (parseFloat(m[1]) || 0) * mult;
+}
+function vdFormatBps(bps){
+  bps = Number(bps) || 0;
+  const units = ['B/s','KB/s','MB/s','GB/s'];
+  let i = 0;
+  while(bps >= 1024 && i < units.length - 1){ bps /= 1024; i++; }
+  return bps.toFixed(1) + ' ' + units[i];
+}
 async function vdLoadSpeedMonitor(){
   const r = await vdApi('GET','/api/tasks');
+  if(!r || !r.tasks) return;
+  // 总下载速度: 只统计真正在下载的任务(合并阶段不产生网络流量)
+  const dl = r.tasks.filter(t=>t.status==='downloading');
+  let totalBps = 0;
+  dl.forEach(t=>{ totalBps += vdSpeedToBps(t.speed); });
+  const totalEl = document.getElementById('vd-total-speed');
+  if(totalEl) totalEl.textContent = vdFormatBps(totalBps);
+  const tasksEl = document.getElementById('vd-total-speed-tasks');
+  if(tasksEl) tasksEl.textContent = '📥 ' + dl.length + ' 个任务下载中';
   const wrap = document.getElementById('vd-speed-monitor');
   if(!wrap) return;
   const running = r.tasks.filter(t=>['downloading','merging'].includes(t.status));
