@@ -9,7 +9,7 @@ LOG=/tmp/videodownload-install.log
 # 后端 APP_VERSION 已改为优先从 opkg 安装记录读取, 不依赖这里的新旧。
 mkdir -p /usr/videodownload
 if [ ! -f /usr/videodownload/version.txt ]; then
-    echo '3.2.1-26' > /usr/videodownload/version.txt
+    echo '3.2.1-27' > /usr/videodownload/version.txt
 fi
 
 # 幂等确保 sysupgrade 备份条目存在。

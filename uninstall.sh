@@ -11,17 +11,14 @@ killall video_downloader.py 2>/dev/null || true
 echo "🧹 2. opkg 卸载..."
 opkg remove luci-video-download --force-remove 2>/dev/null || true
 
-echo "🧹 3. 清理残留文件与 LuCI 缓存..."
+echo "🧹 3. 清理程序文件与 LuCI 缓存 (用户数据一律保留)..."
 rm -rf /usr/lib/lua/luci/view/videodownload
 rm -f /usr/lib/lua/luci/controller/videodownload.lua
 rm -f /etc/init.d/videodownload
 rm -f /usr/bin/video_downloader.py
-rm -f /etc/config/videodownload /etc/config/videodownload_sources.json
-# /usr/videodownload 含源列表/任务/封面缓存/日志; 卸载时整目录清掉, 并从 sysupgrade.conf 移除备份条目
-rm -rf /usr/videodownload
-sed -i '\|^/usr/videodownload$|d' /etc/sysupgrade.conf 2>/dev/null || true
-# 下载分片缓存跟随下载目录, 不在 /usr/videodownload; 卸载时一并清掉缓存目录
-rm -rf /mnt/sdc1/downloads/.vdcache
+# 阿龙明确要求: /usr/videodownload 里的源列表/任务/封面缓存/搜索历史/版本文件全部保留,
+# 连卸载都不删 —— 误卸载再装回, 源和任务原样还在。sysupgrade.conf 备份条目也保留。
+# 下载成品 (/mnt/sdc1/downloads 下的视频) 和分片缓存 (.vdcache) 同样不删。
 rm -rf /tmp/luci-* /tmp/runtime-* /tmp/luci-modulecache /tmp/videodownload
 
 echo "🔄 4. 重启 LuCI..."

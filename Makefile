@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-video-download
 PKG_VERSION:=3.2.1
-PKG_RELEASE:=26
+PKG_RELEASE:=27
 
 PKG_MAINTAINER:=openwrt-1983
 PKG_LICENSE:=MIT
@@ -64,19 +64,17 @@ define Package/luci-video-download/install
 	$(INSTALL_DATA) ./luasrc/view/videodownload/htm.htm $(1)/usr/lib/lua/luci/view/videodownload/
 endef
 
-# 安装前清理(用户明确要求: 清理命令必须进安装流程):
-# 全新安装(install)和覆盖升级(upgrade)都清运行时残留 —— 用户每次重装都想要干净状态,
-# 不再用手敲命令。代价: 覆盖升级也会清掉旧任务(任务本身是临时下载记录, 成品 MP4 不动)。
+# 安装前只停进程, 绝不删除 /usr/videodownload 里的任何运行数据。
+# 阿龙明确要求: 源列表/任务/封面缓存/搜索历史/版本文件 重装升级后原样保留。
+# 注意: 这里必须和 ipk-control/preinst 保持一致 —— SDK 编译会走本段定义,
+# 手动重打包会走 ipk-control/, 两条路径行为必须完全相同, 否则 SDK 包又会清源。
 define Package/luci-video-download/preinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
-# 先杀进程, 防止旧线程在清理后回写 tasks.json 造成"失败复活"
+# 只杀进程, 防止旧线程回写; 不删任何数据。
 killall video_downloader.py 2>/dev/null || true
-# 任务/日志/封面/源列表 + 下载分片缓存: 全是运行时生成, opkg 不认, 必须显式删
-rm -rf /usr/videodownload
-rm -rf /mnt/sdc1/downloads/.vdcache
-# 自启动脚本会往 sysupgrade.conf 写备份条目, 一并删掉
-sed -i '\|^/usr/videodownload$$|d' /etc/sysupgrade.conf 2>/dev/null || true
+# sysupgrade 备份条目: 确保存在(幂等), 保护刷机后源列表不丢。
+grep -q '^/usr/videodownload$$' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/videodownload' >> /etc/sysupgrade.conf
 # 清 LuCI 缓存, 避免装完菜单/视图还用旧索引
 rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache* 2>/dev/null
 exit 0
@@ -87,8 +85,11 @@ define Package/luci-video-download/postinst
 # 镜像构建期(host)不执行, 只在真机安装后执行
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 [ ! -d /mnt/sdc1/downloads ] && mkdir -p /mnt/sdc1/downloads
-# 写入真实版本文件: 后端 APP_VERSION 从此读取, 不再写死常量(v8~v13 假版本血的教训)
-mkdir -p /usr/videodownload && echo '3.2.1-14' > /usr/videodownload/version.txt
+# version.txt 只在首次安装(文件不存在)时写一次; 升级保留原文件, 后端从 opkg 记录读真实版本。
+mkdir -p /usr/videodownload
+[ -f /usr/videodownload/version.txt ] || echo '3.2.1-27' > /usr/videodownload/version.txt
+# 幂等确保 sysupgrade 备份条目存在, 保护刷机后源列表/任务不丢。
+grep -q '^/usr/videodownload$$' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/videodownload' >> /etc/sysupgrade.conf
 # 关键: LuCI 把 controller 编译缓存放 /tmp/luci-*cache, 不清理则 uhttpd 继续用旧菜单索引,
 # 表现为"装了新包但服务菜单里找不到入口"。必须先清缓存并重启 uhttpd。
 rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache* 2>/dev/null
@@ -109,21 +110,18 @@ killall video_downloader.py 2>/dev/null || true
 exit 0
 endef
 
-# 关键: 运行时数据(/usr/videodownload/tasks.json 等)是后端生成的, 不在 IPK 文件清单里,
-# opkg remove 绝不会自动删。用户从 LuCI 软件页点"卸载"走的不是源码里的 uninstall.sh,
-# 于是老任务残留, 重装后后端直接加载旧 tasks.json -> 一上来就几十个任务。
-# 这里只在真正卸载(remove)时清理; 升级(upgrade)保留用户任务和源列表。
+# 卸载(remove)也绝不删运行数据: 阿龙明确要求源列表/任务/封面/版本文件一律保留,
+# 连卸载都留着 —— 这样万一误卸载再装回, 源和任务还在。
+# 只杀进程 + 清 LuCI 缓存; sysupgrade.conf 备份条目也保留, 刷机仍能恢复。
+# 必须与 ipk-control/postrm 保持一致。
 define Package/luci-video-download/postrm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+# 真正卸载时才停进程; 升级(opkg 带 1)不进来。
 [ "$$1" = "remove" ] || exit 0
-# postrm 阶段 /etc/init.d/videodownload 可能已被 opkg 删除, 不能调用它; 直接 kill。
 killall video_downloader.py 2>/dev/null || true
-rm -rf /usr/videodownload
-rm -rf /mnt/sdc1/downloads/.vdcache
-# 自启动脚本每次会往 sysupgrade.conf 写备份条目, 卸载时一并删掉, 防止刷机又带回来
-sed -i '\|^/usr/videodownload$$|d' /etc/sysupgrade.conf 2>/dev/null || true
-# 清 LuCI 缓存, 让菜单/视图立即失效
+# 不删 /usr/videodownload, 不删 .vdcache, 不删 sysupgrade.conf 条目。
+# 只清 LuCI 缓存, 让菜单/视图立即失效。
 rm -rf /tmp/luci-modulecache /tmp/luci-templatecache /tmp/luci-indexcache* 2>/dev/null
 exit 0
 endef

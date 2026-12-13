@@ -2,7 +2,7 @@
 
 > 一个跑在 OpenWrt / iStoreOS 软路由上的 LuCI 影视下载插件：多源聚合搜索、在线选集下载、m3u8/HLS 全自动解密合成、直链下载、任务管理与实时日志，全部在浏览器里完成，下好的文件直接放挂载硬盘，局域网电视随时播放。
 
-- **当前版本**：3.2.1-26
+- **当前版本**：3.2.1-27
 - **包架构**：`all`（纯脚本，通吃 x86 / ARM / MIPS 等所有 OpenWrt 平台）
 - **协议**：MIT
 - **维护者**：openwrt-1983
@@ -139,7 +139,7 @@ opkg install python3-light python3-urllib python3-uuid ffmpeg
 从 [GitHub Releases](https://github.com/openwrt-1983/luci-video-download/releases) 下载最新版 `ipk`，传到路由器后：
 
 ```sh
-opkg install luci-video-download_3.2.1-26_all.ipk
+opkg install luci-video-download_3.2.1-27_all.ipk
 ```
 
 或直接在 LuCI「系统 → 软件包 → 上传软件包」里安装。
@@ -349,6 +349,7 @@ LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、
 
 ## 12. 版本记录
 
+- **3.2.1-27**：修复 Makefile / 卸载脚本里残留的"安装/卸载清空 /usr/videodownload"隐患，全项目不再清理源列表、任务、封面等运行数据；`/etc/sysupgrade.conf` 备份条目一律保留。
 - **3.2.1-26**：实时日志页新增醒目「下载总量」卡片（已下载 / 预计总量、进度条、完成集数，实时刷新并自动计入新加任务）。
 - **3.2.1-25**：实时日志页新增醒目总下载速度卡片；设置参数生效核查，改 API 端口自动重启后端；成人源默认关闭且勾选由用户决定。
 - **3.2.1-19 ~ 24**：根治 FFmpeg `h264_v4l2m2m` 报错（m3u8 改 Python HLS 优先）；文件夹名带源名；批量下载分片 / 不分片双按钮；重装不清空运行数据；任务排序与添加顺序修正。
