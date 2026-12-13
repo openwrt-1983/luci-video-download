@@ -2,7 +2,7 @@
 
 > 一个跑在 OpenWrt / iStoreOS 软路由上的 LuCI 影视下载插件：多源聚合搜索、在线选集下载、m3u8/HLS 全自动解密合成、直链下载、任务管理与实时日志，全部在浏览器里完成，下好的文件直接放挂载硬盘，局域网电视随时播放。
 
-- **当前版本**：3.2.1-29
+- **当前版本**：3.2.1-30
 - **包架构**：`all`（纯脚本，通吃 x86 / ARM / MIPS 等所有 OpenWrt 平台）
 - **协议**：MIT
 - **维护者**：openwrt-1983
@@ -41,7 +41,7 @@
 - 📊 **实时日志 + 总下载速度**：实时看每个任务的进度、速度、日志，顶部大卡片汇总当前**总下载速度**。
 - 🔞 **成人源开关**：默认关闭，勾不勾你自己定。
 - 🖼️ **封面代理与缓存**：由路由器抓封面图，绕开浏览器 DNS / 证书问题，缓存 7 天可手动刷新。
-- 💾 **刷机不丢数据**：任务、源列表、封面缓存放 `/usr/videodownload` 并写入 `sysupgrade.conf`，升级固件自动备份带回。
+- 💾 **刷机不丢数据**：任务、源列表、封面缓存放 `/usr/videodownload`，通过 OpenWrt 官方 `/lib/upgrade/keep.d/luci-video-download` 备份，升级固件自动带回；不碰 `/etc/sysupgrade.conf`。
 
 ---
 
@@ -139,7 +139,7 @@ opkg install python3-light python3-urllib python3-uuid ffmpeg
 从 [GitHub Releases](https://github.com/openwrt-1983/luci-video-download/releases) 下载最新版 `ipk`，传到路由器后：
 
 ```sh
-opkg install luci-video-download_3.2.1-29_all.ipk
+opkg install luci-video-download_3.2.1-30_all.ipk
 ```
 
 或直接在 LuCI「系统 → 软件包 → 上传软件包」里安装。
@@ -286,11 +286,12 @@ LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、
 | `/usr/videodownload/pic_cache/` | 封面缓存（上限 32MB） |
 | `/usr/videodownload/videodownload_sources.json` | 源列表 |
 | `/usr/videodownload/version.txt` | 版本回退文件 |
-| `/usr/videodownload/SYSUPGRADE-README.txt` | `/etc/sysupgrade.conf` 详细中文说明，`cat` 即可查看 |
+| `/lib/upgrade/keep.d/luci-video-download` | 刷机备份清单（带中文说明），OpenWrt 官方位置 |
+| `/usr/videodownload/SYSUPGRADE-README.txt` | 刷机备份机制详细中文说明，`cat` 即可查看 |
 | `/mnt/sdc1/downloads/` | 下载成品（默认，可改） |
 | `/mnt/sdc1/downloads/.vdcache/` | 分片缓存（跟随下载目录，不占内存 / Flash） |
 
-`/usr/videodownload` 会写入 `/etc/sysupgrade.conf`，刷机升级时任务、源列表、封面缓存会被备份带回；装 / 卸 / 升级都**不会误删**这个目录里的数据。
+刷机备份通过 `/lib/upgrade/keep.d/luci-video-download`（OpenWrt 官方为软件包留的位置）实现，**完全不碰 `/etc/sysupgrade.conf`**（保持系统原样）。刷机升级时任务、源列表、封面缓存会被备份带回；装 / 卸 / 升级都**不会误删**这个目录里的数据。
 
 ### 源码目录结构
 
@@ -350,6 +351,7 @@ LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、
 
 ## 12. 版本记录
 
+- **3.2.1-30**：刷机备份清单改用 OpenWrt 官方的 `/lib/upgrade/keep.d/luci-video-download`，**彻底不再碰 `/etc/sysupgrade.conf`**（保持系统原样）。keep.d 文件与详细文档都带完整中文说明，刷机照样保住源/任务/封面。
 - **3.2.1-29**：把 `/etc/sysupgrade.conf` 的详细中文说明**直接写进该文件本身**（安装时写一次、每次启动自愈，全是 `#` 注释不影响系统读取），打开 `cat /etc/sysupgrade.conf` 即看懂这个文件干嘛用、每行什么意思、为什么不能删 `/usr/videodownload`。
 - **3.2.1-28**：新增并随包安装 `/usr/videodownload/SYSUPGRADE-README.txt`——`/etc/sysupgrade.conf` 的详细中文使用说明（作用原理、刷机流程、验证命令、常见问题），SSH 上去 `cat` 即可查看。
 - **3.2.1-27**：修复 Makefile / 卸载脚本里残留的"安装/卸载清空 /usr/videodownload"隐患，全项目不再清理源列表、任务、封面等运行数据；`/etc/sysupgrade.conf` 备份条目一律保留。

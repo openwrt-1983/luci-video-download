@@ -33,62 +33,8 @@ start_service() {
 	local vd_dir=/usr/videodownload
 	mkdir -p "$dl_path" "$dl_path/.vdcache" "$vd_dir" "$vd_dir/logs" "$vd_dir/pic_cache"
 
-	# 重装恢复: 把 /usr/videodownload 写进 sysupgrade.conf, 保证 sysupgrade 刷机时源列表/任务/封面缓存被备份带回。
-	# 详细中文说明也写进该文件本身(全是 # 注释, 不影响系统读取), 用户 cat 就能看懂。
-	# 幂等: 已含标记/该行就不重复写, 每次启动自愈(避免用户手动删了备份条目或说明)。
-	local suc=/etc/sysupgrade.conf
-	[ -f "$suc" ] || touch "$suc"
-	if ! grep -q 'videodownload 说明开始' "$suc" 2>/dev/null; then
-		cat >> "$suc" <<'VDNOTE'
-# ==== videodownload 说明开始（下面全是注释，不影响系统，可放心看）====
-#
-# 【一、这个文件是干嘛的】
-# /etc/sysupgrade.conf 是 OpenWrt 系统自带的“刷机备份清单”。
-# 你给路由器刷固件（升级/刷机）时，系统会照着这个清单，把里面列出的
-# 文件或文件夹先打包保存，刷完新系统再自动还原回去。
-# 一句话：写进这个文件的路径，刷机后还在；没写的，刷机后就没了。
-#
-# 【二、怎么看这个文件】
-# 以 # 开头的行是注释，写给人看的说明，系统不处理，写中文没问题。
-# 顶格写、不以 # 开头的行，才是系统真正要备份的路径。
-# 比如这一行（前面没有 #）：/usr/videodownload 就是一条真正生效的备份路径。
-#
-# 【三、开头那几行英文是什么意思】
-#   ## This file contains files and directories that should be preserved during an upgrade.
-#   翻译：这个文件用来记录“升级时应当保留”的文件和目录。
-#   # /etc/example.conf      # /etc/openvpn/
-#   这两行是系统给的示例，前面有 #，不生效，只是告诉你“路径要这样写”。
-#
-# 【四、为什么有 /usr/videodownload 这一行】
-# 这是 videodownload（影视下载）插件写的。插件把你添加的源、下载任务、
-# 封面缓存、搜索历史、日志都放在 /usr/videodownload 文件夹里。
-# 把它列进备份清单后，下次刷机这些都会自动带回去，不用重新添加。
-# ★ 这一行千万别删！删了刷机后源和任务就全丢了，插件会退回 7 个默认源。
-#
-# 【五、“装完又变回 7 个源”是怎么回事】
-# 7 个正好是插件内置的默认源数量，变回 7 个说明源列表文件被删了。
-# 这不是本文件的错，是旧版本安装脚本残留的清理命令（rm -rf）把
-# /usr/videodownload 删掉了。从 v3.2.1-27 起已彻底修掉，
-# 现在安装、升级、卸载都不会再动这个文件夹。
-#
-# 【六、下载的电影会不会被备份】
-# 不会。成片放在 /mnt/sdc1/downloads，不在备份清单里，刷机也不动它，
-# 因为视频文件太大，不适合塞进系统备份。
-#
-# 【七、常用命令（可直接复制，都是只查看、不刷机）】
-#   cat /etc/sysupgrade.conf                            查看本文件
-#   sysupgrade -l | grep videodownload                 列出刷机会保留哪些文件
-#   sysupgrade -b /tmp/check.tar.gz                     生成备份包检查一下
-#   echo '/usr/videodownload' >> /etc/sysupgrade.conf   这一行没了就手动补回
-#
-# 【八、更详细的说明】
-# 装了插件后 SSH 执行：cat /usr/videodownload/SYSUPGRADE-README.txt
-# 那份文档把原理、刷机步骤、常见问题都写全了。
-#
-# ==== videodownload 说明结束 ====
-VDNOTE
-	fi
-	grep -q '^/usr/videodownload$' "$suc" 2>/dev/null || echo '/usr/videodownload' >> "$suc"
+# 刷机备份清单由随包安装的 /lib/upgrade/keep.d/luci-video-download 提供,
+	# 完全不碰 /etc/sysupgrade.conf, 那个文件保持系统原样。
 	
 	procd_open_instance
 	# host 固定 127.0.0.1: 后端只对本机提供 API, LuCI 经本机代理访问。

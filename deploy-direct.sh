@@ -56,8 +56,9 @@ if [ "$1" = "--local" ]; then
             install -m 644 "$SRC_DIR/活源配置-2026-12-11.json" "$DST_SRC"
         fi
     fi
-    # 重装恢复: /usr/videodownload 加入 sysupgrade.conf (幂等)
-    grep -q '^/usr/videodownload$' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/videodownload' >> /etc/sysupgrade.conf
+    # 刷机备份清单: 放 OpenWrt 官方的 /lib/upgrade/keep.d/, 完全不碰 /etc/sysupgrade.conf
+    mkdir -p /lib/upgrade/keep.d
+    cp "$SRC_DIR/files/keep.d-luci-video-download" /lib/upgrade/keep.d/luci-video-download
     # LuCI 字节码缓存(/tmp/luci-modulecache)会让改过的 controller 一直不生效, 必须先清再重启网页服务
     rm -rf /tmp/luci-modulecache /tmp/luci-indexcache* 2>/dev/null || true
     /etc/init.d/uhttpd restart 2>/dev/null || true
@@ -98,11 +99,10 @@ def run(cmd, quiet=False):
         if err.strip(): print("  [err]", err.strip()[:200])
     return out, err
 
-print("\n[1/6] 创建目录 + 写 sysupgrade.conf (重装恢复 /usr/videodownload)...")
+print("\n[1/6] 创建目录 + 写 keep.d 刷机备份清单(不碰 /etc/sysupgrade.conf)...")
 run("mkdir -p /usr/bin /etc/init.d /etc/config /usr/lib/lua/luci/controller "
     "/usr/lib/lua/luci/view/videodownload /usr/videodownload/logs /usr/videodownload/pic_cache "
-    "/mnt/sdc1/downloads/.vdcache; "
-    "grep -q '^/usr/videodownload$' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/videodownload' >> /etc/sysupgrade.conf")
+    "/mnt/sdc1/downloads/.vdcache /lib/upgrade/keep.d")
 
 print("[2/6] 复制程序与启动脚本...")
 sftp = c.open_sftp()
@@ -111,6 +111,8 @@ files = [
     (os.path.join(src,'root/etc/init.d/videodownload'), '/etc/init.d/videodownload', 0o755),
     (os.path.join(src,'luasrc/controller/videodownload.lua'), '/usr/lib/lua/luci/controller/videodownload.lua', 0o644),
     (os.path.join(src,'luasrc/view/videodownload/htm.htm'), '/usr/lib/lua/luci/view/videodownload/htm.htm', 0o644),
+    (os.path.join(src,'files/keep.d-luci-video-download'), '/lib/upgrade/keep.d/luci-video-download', 0o644),
+    (os.path.join(src,'files/SYSUPGRADE-README.txt'), '/usr/videodownload/SYSUPGRADE-README.txt', 0o644),
 ]
 for local, remote, mode in files:
     sftp.put(local, remote)
