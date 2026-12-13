@@ -354,6 +354,68 @@ LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、
 
 各脚本的详细作用、用法和注意事项见 [4.4 源码目录的脚本逐个说明](#44-源码目录的脚本逐个说明)。
 
+另有一份可直接下载的纯文本清单 `文件清单与目录结构.txt`，把上面所有文件（含安装后、下载后产生的文件）逐条列出并说明，SSH 上去对照排查很方便。
+
+### 完整目录结构树（源码 + 路由器）
+
+**源码仓库：**
+
+```
+video-download/
+├── Makefile                      # OpenWrt 包定义
+├── README.md                     # 本文档
+├── .gitignore                    # ipk 忽略（产物放 Releases）
+├── 文件清单与目录结构.txt         # 可下载的全文件清单
+├── files/
+│   ├── video_downloader.py       # 后端主程序
+│   ├── SYSUPGRADE-README.txt     # 刷机机制中文说明
+│   └── keep.d-luci-video-download# 刷机备份清单
+├── luasrc/
+│   ├── controller/videodownload.lua
+│   └── view/videodownload/htm.htm
+├── root/etc/
+│   ├── config/videodownload      # 默认 UCI 配置
+│   └── init.d/videodownload      # 启动脚本
+├── ipk-control/                  # 控制脚本（见 4.4）
+├── 规矩/                         # 11 份开发文档
+├── install.sh / bootstrap.sh / manual-install.sh / deploy-direct.sh
+├── uninstall.sh / clean-install.sh
+├── build-sdk.sh / build-ipk-on-router.sh
+├── luci-video-download_3.2.1-30_all.ipk
+└── 新建文本文档.txt               # 空文件（历史遗留）
+```
+
+**路由器上（安装 + 开始下载之后）：**
+
+```
+/
+├── etc/
+│   ├── config/
+│   │   ├── videodownload               # 主配置
+│   │   └── videodownload_sources.json  # 旧源路径（迁移后删，新装无）
+│   ├── init.d/videodownload            # 自启动
+│   └── sysupgrade.conf                 # 系统自带，插件不写
+├── usr/
+│   ├── bin/video_downloader.py         # 后端主程序
+│   ├── lib/lua/luci/
+│   │   ├── controller/videodownload.lua
+│   │   └── view/videodownload/htm.htm
+│   └── videodownload/                  # 运行数据（绝不清理，刷机备份）
+│       ├── tasks.json                  # 任务表
+│       ├── videodownload_sources.json  # 源列表
+│       ├── version.txt                 # 版本标记
+│       ├── .adult-default-off-v2       # 成人源迁移标记
+│       ├── SYSUPGRADE-README.txt       # 刷机说明
+│       ├── logs/<任务ID>.log           # 每任务日志
+│       └── pic_cache/<hash>            # 封面缓存（≤32MB）
+├── lib/upgrade/keep.d/
+│   └── luci-video-download             # 刷机备份清单（v30 起）
+└── mnt/sdc1/downloads/                 ← 下载成品（默认路径，可改）
+    ├── 剧集名_源名/*.ts|mp4             # 下载成品
+    └── .vdcache/.vdparts-<任务ID>/      # 分片临时目录
+        └── seg_00001.ts ...            # 分片（合并完自动删）
+```
+
 ---
 
 ## 10. 技术架构与实现细节

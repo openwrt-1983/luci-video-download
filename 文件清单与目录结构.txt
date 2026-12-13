@@ -1,0 +1,219 @@
+================================================================================
+  luci-video-download  影视下载插件 —— 全部文件清单与目录结构说明
+  版本：3.2.1-30        维护者：openwrt-1983
+  本清单由 AI 辅助整理，基于源码逐文件核对，如有出入以源码为准。
+================================================================================
+
+这份文件回答一个问题：这个项目到底有哪些文件？装到路由器、开始下载之后，
+又会在路由器上产生哪些文件？全部按类别列清楚。
+
+================================================================================
+第一部分：源码目录里的文件（你从 GitHub 下载到的那些）
+================================================================================
+
+【一、官方打包文件】—— 这 13 个才是插件本体，被打进 ipk、装到路由器
+  files/video_downloader.py
+        后端主程序（约 3800 行）。搜索、下载、解密、限速、任务管理、HTTP API
+        全在里面。安装后变成 /usr/bin/video_downloader.py。
+  luasrc/controller/videodownload.lua
+        LuCI 控制器。负责菜单入口和前端 API 代理。
+  luasrc/view/videodownload/htm.htm
+        Web 页面前端（6 个标签页：搜索/源管理/直链/任务/实时日志/设置）。
+  root/etc/config/videodownload
+        默认 UCI 配置。安装后到 /etc/config/videodownload。
+  root/etc/init.d/videodownload
+        procd 开机自启动脚本。安装后到 /etc/init.d/videodownload。
+  files/keep.d-luci-video-download
+        刷机备份清单（带中文说明）。安装后到 /lib/upgrade/keep.d/luci-video-download。
+        刷机时系统照这个把 /usr/videodownload 备份带回，完全不碰 /etc/sysupgrade.conf。
+  files/SYSUPGRADE-README.txt
+        刷机备份机制的详细中文说明。安装后到 /usr/videodownload/SYSUPGRADE-README.txt，
+        在路由器上 cat 就能看懂。
+  ipk-control/control         包信息：包名、版本、架构(all)、依赖、描述。
+  ipk-control/conffiles       声明配置文件，opkg 升级时保留用户改动。
+  ipk-control/preinst         安装前脚本。
+  ipk-control/postinst        安装后脚本：写版本标记、清缓存、启服务、放 keep.d 说明。
+  ipk-control/prerm           卸载前脚本。
+  ipk-control/postrm          卸载后脚本：只停服务删程序，不清空运行数据。
+
+【二、构建文件】—— 控制怎么打包，不进路由器
+  Makefile                    OpenWrt 标准打包定义（版本、安装路径、控制脚本）。
+  .gitignore                  忽略规则：ipk 不进源码仓库，产物统一放 GitHub Releases。
+
+【三、外围脚本】—— 源码目录里的辅助脚本，不打包、不进路由器（多数是历史遗留）
+  install.sh                  本地源码安装（旧路径 /mnt/sdb1/downloads）。
+  bootstrap.sh                在线一键安装（历史遗留，旧路径）。
+  manual-install.sh           手动解包 ipk 安装（版本写死 3.2.0）。
+  deploy-direct.sh            免编译直部署，SSH 推源码（开发调试最推荐，路径最新）。
+  uninstall.sh                卸载插件，用户数据一律保留（推荐）。
+  clean-install.sh            彻底清理后重装，会删 /etc/config（危险，慎用）。
+  build-sdk.sh                用 OpenWrt SDK 正式编译 ipk（本沙箱编不了）。
+  build-ipk-on-router.sh      在路由器本机打包（版本写死 3.2.1-1，历史遗留）。
+
+【四、文档】—— 说明和记录，不打包
+  README.md                   主说明文档（功能/安装/配置/API/架构/FAQ/脚本详解）。
+  规矩/CHANGELOG.md           版本记录。
+  规矩/SOURCES.md             播放源清单。
+  规矩/BUILD.md               编译记录。
+  规矩/BUILD_LOG.md           编译排错日志。
+  规矩/RELEASE.md             发布流程。
+  规矩/PLAN.md                项目规划。
+  规矩/ADR.md                 技术决策记录。
+  规矩/DEPENDENCY.md          依赖说明。
+  规矩/HISTORY.md             项目历程。
+  规矩/OPENWRT_STANDARD.md    OpenWrt 官方规范摘录与合规审查。
+  规矩/真机调试记录-2026-12-11.md   真机调试记录。
+
+【五、临时/产物文件】
+  luci-video-download_3.2.1-30_all.ipk   当前最新安装包（本地产物，Release 上也有一份）。
+  新建文本文档.txt             空文件，未跟踪，历史遗留（可删未删）。
+
+================================================================================
+第二部分：安装 ipk 之后，路由器上出现的文件（插件程序）
+================================================================================
+  这些是 opkg 安装时释放到系统里的，属于插件本体：
+  /usr/bin/video_downloader.py                        后端主程序（可执行）
+  /etc/init.d/videodownload                           开机自启动脚本
+  /etc/config/videodownload                           主配置（UCI，升级保留）
+  /usr/lib/lua/luci/controller/videodownload.lua     LuCI 控制器
+  /usr/lib/lua/luci/view/videodownload/htm.htm        LuCI 页面
+  /usr/lib/lua/luci/view/videodownload/               视图目录
+  /lib/upgrade/keep.d/luci-video-download             刷机备份清单（v30 起）
+  /usr/videodownload/SYSUPGRADE-README.txt            刷机机制中文说明
+
+  说明：/etc/sysupgrade.conf 这个系统文件插件一个字都不写、保持系统原样。
+        刷机备份走的是上面 keep.d 那个官方位置。
+
+================================================================================
+第三部分：开始下载之后，运行时产生的文件（重点！）
+================================================================================
+
+【A. 下载目录里产生的】—— 你下的东西都在这（默认 /mnt/sdc1/downloads，可改）
+  /mnt/sdc1/downloads/剧集名_源名/                 每一部剧一个文件夹（名字带源名）
+       ├── 第01集.ts / 第01集.mp4                   下载完成的成品
+       ├── 第02集.ts / 第02集.mp4
+       └── ...
+  /mnt/sdc1/downloads/.vdcache/                     分片缓存根目录（跟随下载目录）
+       └── .vdparts-<任务ID>/                       某集正在下载时的临时目录
+            ├── seg_00001.ts                        逐个下载的视频分片
+            ├── seg_00002.ts
+            └── ...
+  /mnt/sdc1/downloads/剧集名_源名/.vdparts-<任务ID>/
+                                                    缓存超过上限时，临时分片放剧集目录
+  说明：分片下载时先下到 .vdparts 临时目录，全部分片下完再合并成成品 ts/mp4，
+        合并完成临时目录自动删除。取消/暂停时会删半截文件。成品不带 .vdparts 前缀，
+        任何清理逻辑都不会碰成品。
+
+【B. /usr/videodownload 里产生的】—— 插件运行数据（重装/升级/卸载绝不清空）
+  /usr/videodownload/
+       ├── tasks.json                  任务列表（所有下载任务的状态、进度、速度）
+       ├── tasks.json.tmp              写任务表时的临时文件（原子替换用）
+       ├── tasks.json.bad              任务表损坏时的备份（正常没有）
+       ├── videodownload_sources.json  你添加的视频源列表
+       ├── version.txt                 版本标记文件
+       ├── .adult-default-off-v2       成人源默认关闭的一次性迁移标记
+       ├── logs/                       日志目录
+       │    └── <任务ID>.log            每个任务一份下载日志
+       └── pic_cache/                  封面图片缓存
+            └── <hash>                 缓存的封面文件（上限 32MB）
+  说明：这一整个目录是刷机要保住的核心数据，靠 keep.d 清单备份。
+        安装/升级/卸载都不会删这里任何东西。
+
+【C. 系统其它位置产生的】
+  /lib/upgrade/keep.d/luci-video-download    安装时释放的刷机备份清单（带中文说明）
+  /etc/config/videodownload_sources.json      旧版源列表路径；启动时若发现会自动迁移
+                                              到 /usr/videodownload/videodownload_sources.json，
+                                              成功后删除这个旧文件（新装不会有）
+  /tmp/luci-*                                 LuCI 界面缓存，系统自动管理
+  /tmp/videodownload*                         临时下载/安装缓存
+
+================================================================================
+第四部分：完整目录结构树（一目了然）
+================================================================================
+
+源码仓库：
+  video-download/
+  ├── Makefile
+  ├── README.md
+  ├── .gitignore
+  ├── 文件清单与目录结构.txt          ← 本文件
+  ├── files/
+  │    ├── video_downloader.py
+  │    ├── SYSUPGRADE-README.txt
+  │    └── keep.d-luci-video-download
+  ├── luasrc/
+  │    ├── controller/videodownload.lua
+  │    └── view/videodownload/htm.htm
+  ├── root/etc/
+  │    ├── config/videodownload
+  │    └── init.d/videodownload
+  ├── ipk-control/
+  │    ├── control
+  │    ├── conffiles
+  │    ├── preinst
+  │    ├── postinst
+  │    ├── prerm
+  │    └── postrm
+  ├── 规矩/
+  │    ├── CHANGELOG.md
+  │    ├── SOURCES.md
+  │    ├── BUILD.md
+  │    ├── BUILD_LOG.md
+  │    ├── RELEASE.md
+  │    ├── PLAN.md
+  │    ├── ADR.md
+  │    ├── DEPENDENCY.md
+  │    ├── HISTORY.md
+  │    ├── OPENWRT_STANDARD.md
+  │    └── 真机调试记录-2026-12-11.md
+  ├── install.sh
+  ├── bootstrap.sh
+  ├── manual-install.sh
+  ├── deploy-direct.sh
+  ├── uninstall.sh
+  ├── clean-install.sh
+  ├── build-sdk.sh
+  ├── build-ipk-on-router.sh
+  ├── luci-video-download_3.2.1-30_all.ipk
+  └── 新建文本文档.txt
+
+路由器上（安装 + 下载之后）：
+  /
+  ├── etc/
+  │    ├── config/
+  │    │    ├── videodownload          ← 主配置
+  │    │    └── videodownload_sources.json  ← 旧源路径（新装无，迁移后删）
+  │    ├── init.d/videodownload        ← 自启动
+  │    └── sysupgrade.conf             ← 系统自带，插件不写
+  ├── usr/
+  │    ├── bin/video_downloader.py     ← 后端主程序
+  │    ├── lib/lua/luci/
+  │    │    ├── controller/videodownload.lua
+  │    │    └── view/videodownload/htm.htm
+  │    └── videodownload/              ← 运行数据（绝不清理，刷机备份）
+  │         ├── tasks.json
+  │         ├── videodownload_sources.json
+  │         ├── version.txt
+  │         ├── .adult-default-off-v2
+  │         ├── SYSUPGRADE-README.txt
+  │         ├── logs/<任务ID>.log
+  │         └── pic_cache/<hash>
+  ├── lib/upgrade/keep.d/
+  │    └── luci-video-download         ← 刷机备份清单
+  └── mnt/sdc1/downloads/              ← 下载成品（默认路径，可改）
+       ├── 剧集名_源名/*.ts|mp4         ← 成品
+       └── .vdcache/.vdparts-*/seg_*.ts ← 分片临时文件
+
+================================================================================
+第五部分：几条要记住的规则
+================================================================================
+  1. 装 / 升 / 卸都不会清空 /usr/videodownload（源、任务、封面、历史、版本全留）。
+  2. /etc/sysupgrade.conf 是系统文件，插件一个字都不写，保持原样。
+  3. 刷机备份靠 /lib/upgrade/keep.d/luci-video-download（OpenWrt 官方位置）。
+  4. 下载成品在 /mnt/sdc1/downloads，体积大，不进刷机备份，刷机也不动它。
+  5. 分片临时文件在 .vdcache/.vdparts-*，合并完自动删，不属于成品。
+  6. 普通用户只用 GitHub Releases 的 ipk + opkg 安装，源码目录的外围脚本别乱跑。
+
+================================================================================
+  本清单由 AI 辅助整理 · 版本 3.2.1-30 · 如有出入以源码为准
+================================================================================
