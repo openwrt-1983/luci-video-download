@@ -1,0 +1,372 @@
+# OpenWrt 影视下载管理器（luci-video-download）
+
+> 一个跑在 OpenWrt / iStoreOS 软路由上的 LuCI 影视下载插件：多源聚合搜索、在线选集下载、m3u8/HLS 全自动解密合成、直链下载、任务管理与实时日志，全部在浏览器里完成，下好的文件直接放挂载硬盘，局域网电视随时播放。
+
+- **当前版本**：3.2.1-25
+- **包架构**：`all`（纯脚本，通吃 x86 / ARM / MIPS 等所有 OpenWrt 平台）
+- **协议**：MIT
+- **维护者**：openwrt-1983
+- **兼容系统**：OpenWrt 21.02 / 22.03 / 23.05 / 24.10 及 iStoreOS 同代版本（LuCI 后端 Lua 5.1，新式 controller 写法全线可加载）
+- **说明**：本项目由 AI 辅助开发完成。
+
+---
+
+## 目录
+
+1. [它能做什么](#1-它能做什么)
+2. [功能详解](#2-功能详解)
+3. [界面导览](#3-界面导览)
+4. [安装与升级](#4-安装与升级)
+5. [快速上手](#5-快速上手)
+6. [配置项说明](#6-配置项说明)
+7. [源（视频站接口）说明](#7-源视频站接口说明)
+8. [API 接口列表](#8-api-接口列表)
+9. [目录结构与路径约定](#9-目录结构与路径约定)
+10. [技术架构与实现细节](#10-技术架构与实现细节)
+11. [常见问题](#11-常见问题)
+12. [版本记录](#12-版本记录)
+13. [开发构建](#13-开发构建)
+
+---
+
+## 1. 它能做什么
+
+一句话：**把路由器变成一个 24 小时开机的影视下载机，用网页远程管理。**
+
+- 🔍 **多源聚合搜索**：同时搜索几十上百个视频站接口，一次出结果、自动去重。
+- 🎞️ **m3u8 / HLS 全自动下载**：AES-128 加密自动解密、分片自动合并，`auto` 模式优先用 Python 引擎，绕开 OpenWrt 精简 FFmpeg 的硬解坑。
+- ⚡ **两种下载方式**：分片下载（边下边缓存、断点友好）和不分片直写（省临时空间），批量选集自由选。
+- ⬇️ **直链下载**：贴一个 mp4 / m3u8 链接就能下，也支持一次贴一批。
+- 📋 **任务管理**：下载中 / 排队 / 暂停 / 完成 / 失败一目了然，支持全部开始、暂停、继续、取消、清理。
+- 📊 **实时日志 + 总下载速度**：实时看每个任务的进度、速度、日志，顶部大卡片汇总当前**总下载速度**。
+- 🔞 **成人源开关**：默认关闭，勾不勾你自己定。
+- 🖼️ **封面代理与缓存**：由路由器抓封面图，绕开浏览器 DNS / 证书问题，缓存 7 天可手动刷新。
+- 💾 **刷机不丢数据**：任务、源列表、封面缓存放 `/usr/videodownload` 并写入 `sysupgrade.conf`，升级固件自动备份带回。
+
+---
+
+## 2. 功能详解
+
+### 2.1 搜索
+
+- 多源**并发**搜索（线程方式，规避 OpenWrt Python 拆包缺 `concurrent.futures` 的坑），单源超时 ≤ 5 秒，全局 12 秒时间预算，到点用已收集结果先返回，慢源不拖死整次搜索。
+- **匹配精度 7 档可调**：关闭过滤 / 0.5 / 0.6 / 0.7 / 0.8（推荐默认）/ 0.9 / 1.0（精确）。命中后自动剥掉 `第N集`、`HD`、`4K`、`1080p`、年份、`国语`、`完整版` 等噪声再算相关度，根治"精度调到 1.0 还混进《狂飙突进》《狂飙兄弟》"这类蹭字结果。
+- 搜索时可选**指定源**或全部启用源；可选是否包含成人源（仅本次生效，不改配置）。
+- 结果按源顺序汇总、按 `(片名, 类型)` 去重；无结果时给出**每源诊断明细**（请求地址、返回条数、错误原因）和差异化提示，不用去 `logread` 里翻。
+- **搜索历史**保存在浏览器本地（最多 200 条），点一下回填关键词，可单删、多选删、清空。
+
+### 2.2 选集与下载
+
+- 点搜索结果打开详情，**集数解析**能处理畸形播放串（把藏在 `$$$` 里的第二套线路拆出来、按集名去重、优先保留 m3u8 直链），根治"23 集显示成 45 集""35 集显示成 67 集"。
+- **多线路支持**：同一部剧有多条播放线路可切换，每集最多携带 3 条备用线路地址，主线路失败自动换备用，任一成功即止。
+- 选集弹窗里可勾选多集批量下载，两个按钮：
+  - **🧩 分片下载**：分片下到缓存目录，全部完成后按顺序合并成最终 `.ts`。
+  - **⚡ 不分片下载**：每片下载解密后直接追加写入最终文件，不落临时分片、不做合并，省空间。
+- 单集 / 直链下载可指定**引擎**：⚡自动（推荐）、🎞️FFmpeg、🐍Python；可指定归类**文件夹名**（不同源下同名剧不会互相覆盖，自动带源名后缀）。
+- 下载成品为 `.ts` 视频文件，放挂载硬盘的下载目录，电视 / 播放器通过局域网 SMB / DLNA 直接播放。
+
+### 2.3 下载引擎与加密
+
+- `auto` 模式：**m3u8 一律 Python 引擎优先**，自带 AES-128 解密，不碰 FFmpeg 的坏硬解；只有 Python 失败且装了 FFmpeg 时才用 FFmpeg 兜底。直链走 Python。
+- **AES-128-CBC 解密**：openssl 优先（`-nopad` 保留 188 字节 TS 包对齐，约 0.01 秒 / 600KB，比纯 Python 快约 800 倍），openssl 不可用时回退内置纯 Python AES 实现（已过 FIPS-197 标准向量验证）。
+- 支持 master playlist 自动跟随（最多 3 层）、`AES` / `NONE` 交替的 KEY、显式 IV；解密 key 用 curl 以**二进制**下载，避免文本方式损坏密钥。
+- FFmpeg 引擎加固：输入侧 `-c:v copy` + `-hwaccel none` 杜绝精简版 `h264_v4l2m2m` 探测卡死；`-hide_banner -loglevel warning` 掐掉版本横幅让真实错误可见；带 20 秒探测看门狗，卡住自动切 Python。
+- 限速：设置里填 MB/s（支持小数，0 = 不限速），**单任务**上限，FFmpeg / curl / 直链三条路径都生效。
+- 并发调度：可选「一集一集下 / 限 N 集一起下（1-99）/ 全部一起下」，改完设置排队任务立即按新上限抢槽。
+
+### 2.4 源管理
+
+- 极简添加：**贴一个地址就行**，自动判断是订阅、单条 API 还是导航页，智能推断接口。
+- 高级手动填：搜索接口（用 `{keyword}` 占位）、详情接口（用 `{id}` 占位），添加前可先测试。
+- **TVBox 订阅批量导入**：URL 或粘贴 JSON，自动只收 `type=1` 可搜索的标准 JSON API，跳过爬虫源 / 不可搜索 / 重复项，自动补 `wd={keyword}` 参数。
+- **文件上传导入**：一次最多 99 个文件，支持 4 种常见配置格式（苹果 CMS `api_site`、sites 数组、kn.json 的 `settings.sources` / `premiumSources`、单条 API），可为导入的源加统一前缀。
+- 每个源可单独测试、编辑、启停、删除；内置 7 个默认源开箱即用，上限 9999 个。
+
+### 2.5 任务管理
+
+- 状态：下载中 / 合并中 / 等待中 / 排队中 / 已暂停 / 已完成 / 失败 / 已取消；按优先级排序，正在下载的永远在最上面。
+- 批量操作：全部开始（重试失败 / 取消的）、全部暂停、全部继续、全部取消、清除已完成失败、清除全部（只清任务和未完成分片，**不动成品**）。
+- **暂停是真挂起**：FFmpeg 用 `SIGSTOP/SIGCONT` 冻结进程，Python 循环每秒检查暂停状态；取消会真正终止进程。
+- 并发安全：任务表用可重入锁 + 原子写（临时文件 + `os.replace` + `fsync`），根治多线程并发覆盖导致"任务建了不动 / 消失 / 进度乱跳"；被清除的任务有废弃隔离，旧线程无法把失败状态"复活"回来。
+
+### 2.6 实时日志与速度
+
+- **总下载速度大卡片**：页面顶部蓝色渐变，42px 大字显示当前所有下载中任务的速度总和，右边显示"N 个任务下载中"，每 2 秒自动刷新。
+- 逐任务速度监控：名称、状态、进度条、速度、已下大小。
+- 全局实时日志：每 2 秒刷新，状态行按状态着色，失败原因逐行展开，可按任务过滤、暂停自动刷新、清空显示。
+- 一键复制（HTTP 环境也能用）、一键导出 `.txt`（带导出时间和任务日志）。
+
+### 2.7 设置
+
+- 下载目录、API 端口、FFmpeg 线程数（按 CPU 核心数生成）、下载限速、下载方式、并发集数、分片缓存上限（默认 256MB，1-4096MB）、严格匹配开关，保存后即时生效。
+- **改 API 端口后自动重启后端**，不需要手动干预。
+- 设置页还带搜索记录管理和依赖安装命令提示。
+
+---
+
+## 3. 界面导览
+
+装好后在 LuCI 菜单 **服务 → 影视下载** 打开。顶部有标题、FFmpeg 状态徽章、源数量徽章（每 15 秒刷新）。固定 6 个标签页：
+
+| 标签 | 用途 |
+|---|---|
+| 🔍 搜索下载 | 输入关键词搜片，选精度 / 选源 / 成人开关，点结果选集下载 |
+| 📚 源管理 | 添加、测试、编辑、删除视频源；订阅 / 文件批量导入 |
+| ⬇️ 直链下载 | 贴 mp4 / m3u8 链接下载，单条或批量 |
+| 📋 任务管理 | 查看下载进度、暂停 / 继续 / 取消 / 重试 / 清理 |
+| 📊 实时日志 | 总下载速度卡片、逐任务速度、实时日志、复制导出 |
+| ⚙️ 设置 | 下载路径、端口、线程、限速、并发、缓存、匹配精度、搜索记录 |
+
+刷新页面会回到搜索页，但搜索词、结果和选中的源会自动恢复，不会"一刷新全没了"。
+
+---
+
+## 4. 安装与升级
+
+### 4.1 依赖
+
+先装依赖（命令行或 LuCI 软件包页）：
+
+```sh
+opkg update
+opkg install python3-light python3-urllib python3-uuid ffmpeg
+```
+
+后端只用 Python 标准库，不需要 `pip` 装任何包。FFmpeg 可选但建议装（作为兜底引擎）。
+
+### 4.2 安装 ipk
+
+从 [GitHub Releases](https://github.com/openwrt-1983/luci-video-download/releases) 下载最新版 `ipk`，传到路由器后：
+
+```sh
+opkg install luci-video-download_3.2.1-25_all.ipk
+```
+
+或直接在 LuCI「系统 → 软件包 → 上传软件包」里安装。
+
+装完会：创建下载目录、清 LuCI 缓存并重启 uhttpd、开机自启并立即启动后端。刷新浏览器后菜单里出现「服务 → 影视下载」。
+
+### 4.3 升级
+
+直接装新版 ipk 即可：
+
+```sh
+opkg install luci-video-download_新版本_all.ipk
+```
+
+升级**不会清空** `/usr/videodownload` 里的任务、源列表、封面缓存，也不会动下载好的成品；后端会重启加载新代码。版本号从 opkg 安装记录读取，页面显示的永远是真实安装版本。
+
+### 4.4 其它部署方式
+
+源码目录还提供几个脚本，适合不想打包 ipk 的场景：
+
+| 脚本 | 用途 |
+|---|---|
+| `deploy-direct.sh <IP> <用户> <密码>` | SSH 直接把源码推到路由器的标准路径并启服务（OpenWrt 21-24 通用） |
+| `build-sdk.sh` | 用 OpenWrt SDK 正式编译 ipk（需 SDK 环境） |
+| `build-ipk-on-router.sh` | 在路由器本机打包 |
+| `install.sh` / `manual-install.sh` / `bootstrap.sh` | 安装 / 手动安装 / 引导 |
+| `uninstall.sh` / `clean-install.sh` | 卸载 / 干净重装 |
+
+---
+
+## 5. 快速上手
+
+1. **装好插件**，打开「服务 → 影视下载」。
+2. 到 **⚙️ 设置**：确认下载目录（默认 `/mnt/sdc1/downloads`，改成你挂载硬盘的实际路径），设置并发数、限速，点「保存全部设置」。
+3. 到 **📚 源管理**：内置 7 个源开箱即用；要加更多就贴订阅地址或上传配置文件；想看成人源就打开搜索页的 🔞 开关（默认关）。
+4. 到 **🔍 搜索下载**：输入片名回车，选精度（默认 0.8，要更准选 1.0），点结果 → 勾选要下的集 → 选「分片」或「不分片」→ 开始。
+5. 到 **📋 任务管理** 看进度，到 **📊 实时日志** 看总速度和日志。
+6. 下好的文件在下载目录里，按剧名 + 源名分文件夹，电视通过局域网共享播放。
+
+---
+
+## 6. 配置项说明
+
+配置文件：`/etc/config/videodownload`（UCI，升级保留）。也可以在网页「设置」里改。
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `download_path` | `/mnt/sdc1/downloads` | 成品下载目录，建议指向挂载硬盘 |
+| `api_port` | `8899` | 后端 HTTP 端口（只监听 127.0.0.1），一般不用改 |
+| `api_host` | `127.0.0.1` | 后端监听地址，固定本机 |
+| `auto_start` | `1` | 开机自启 |
+| `ffmpeg_threads` | `2` | FFmpeg 解码线程数，按 CPU 核心数选 |
+| `speed_limit` | `0` | 单任务限速 MB/s，支持小数，0 = 不限速 |
+| `download_mode` | `limited` | 下载方式：`serial` 一集一集 / `limited` 限 N 集 / `all` 全部一起 |
+| `max_concurrent_downloads` | `3` | `limited` 模式下同时下载的集数，范围 1-99 |
+| `tmp_cache_size` | 空（=256MB） | 分片缓存上限 MB，范围 1-4096 |
+| `strict_match` | `1` | 严格匹配（相关性过滤）总开关 |
+| `match_ratio` | `0.8` | 匹配精度档位 |
+
+> 网页保存配置后：下载方式 / 并发 / 缓存 / 严格匹配 / 下载目录立即生效（运行中的任务下一集或重搜后应用）；限速 / FFmpeg 线程对新任务生效；改 API 端口自动重启后端。
+
+---
+
+## 7. 源（视频站接口）说明
+
+插件只认标准 VOD JSON API（`type=1`，苹果 CMS 风格），格式：
+
+```json
+{
+  "id": "源ID",
+  "name": "源名称",
+  "enabled": true,
+  "search_url": "https://example.com/api/vod/?ac=list&wd={keyword}",
+  "detail_url": "https://example.com/api/vod/?ac=detail&ids={id}",
+  "timeout": 12
+}
+```
+
+- `search_url` 必须带 `{keyword}` 占位，返回 `{"list": [...]}`。
+- `detail_url` 必须带 `{id}` 占位，返回详情和 `vod_play_url` 播放列表。
+- 可选 `is_adult: true` 标记为成人源（导入时默认禁用）。
+
+**注意**：TVBox 订阅里常见的 `type=3` 爬虫源（需要 JS / spider 插件）本插件不支持，导入时会自动跳过；必须是有 `?ac=list&wd={keyword}` 这种 JSON 接口的 `type=1` 源。源列表运行时保存在 `/usr/videodownload/videodownload_sources.json`。
+
+---
+
+## 8. API 接口列表
+
+后端监听 `127.0.0.1:8899`（可改），LuCI 控制器代理转发。响应统一为 JSON（封面代理 `/api/image` 返回二进制图片）。
+
+**GET**
+
+| 接口 | 说明 |
+|---|---|
+| `/api/image` | 封面图片代理（`url`，`force=1` 强制重抓） |
+| `/api/sources` | 列出所有源 |
+| `/api/adult-enabled` | 读成人源开关状态 |
+| `/api/sources/test` | 测试单个源（带 `id`） |
+| `/api/search` | 多源搜索（`keyword`、`sources`、`include_adult`、`ratio`） |
+| `/api/detail` | 详情与剧集（`id`、`source`、`line`） |
+| `/api/tasks` | 任务列表与统计 |
+| `/api/log` | 单任务日志（带 `id`） |
+| `/api/logs` | 全局实时日志（`task_id`、`n`） |
+| `/api/config` | 读配置与缓存状态 |
+| `/api/version` | 版本自检 |
+| `/api/system` | 系统 / 依赖状态 |
+| `/api/clear` | 清除已完成 / 失败任务 |
+| `/api/clear-all` | 清除全部任务 |
+| `/api/pause-all` / `/api/resume-all` / `/api/cancel-all` / `/api/retry-all` | 批量暂停 / 继续 / 取消 / 重试 |
+
+**POST**（JSON body）
+
+| 接口 | 说明 |
+|---|---|
+| `/api/sources/add` / `update` / `delete` | 源的增删改 |
+| `/api/adult-enabled` | 成人源总开关（`enabled`） |
+| `/api/sources/import` | 订阅 URL / JSON 导入 |
+| `/api/sources/smart-add` | 智能添加（贴一个地址） |
+| `/api/sources/bulk-add` | 批量添加 |
+| `/api/sources/upload-files` / `upload-file` | 文件上传导入 |
+| `/api/download` | 单个下载（`url`、`name`、`engine`、`folder`、`no_merge`） |
+| `/api/download-batch` | 批量下载（`episodes`、`folder`、`no_merge`） |
+| `/api/cancel` / `pause` / `resume` | 单任务取消 / 暂停 / 继续（带 `id`） |
+| `/api/image/clear` | 清封面缓存（`urls`，空 = 全清） |
+| `/api/config` | 保存配置 |
+
+LuCI 侧入口：`/cgi-bin/luci/admin/services/videodownload/api`（代理）、`/start`（启动后端）、`/stop`（停止后端）。
+
+---
+
+## 9. 目录结构与路径约定
+
+### 安装后的路径
+
+| 路径 | 说明 |
+|---|---|
+| `/etc/config/videodownload` | 主配置（UCI，升级保留，conffiles） |
+| `/etc/init.d/videodownload` | procd 启动脚本（START=99 / STOP=10） |
+| `/usr/bin/video_downloader.py` | 后端 HTTP 服务 |
+| `/usr/lib/lua/luci/controller/videodownload.lua` | LuCI 控制器（菜单 + API 代理） |
+| `/usr/lib/lua/luci/view/videodownload/htm.htm` | LuCI 页面 |
+| `/usr/videodownload/tasks.json` | 任务表 |
+| `/usr/videodownload/logs/<任务ID>.log` | 每任务下载日志 |
+| `/usr/videodownload/pic_cache/` | 封面缓存（上限 32MB） |
+| `/usr/videodownload/videodownload_sources.json` | 源列表 |
+| `/usr/videodownload/version.txt` | 版本回退文件 |
+| `/mnt/sdc1/downloads/` | 下载成品（默认，可改） |
+| `/mnt/sdc1/downloads/.vdcache/` | 分片缓存（跟随下载目录，不占内存 / Flash） |
+
+`/usr/videodownload` 会写入 `/etc/sysupgrade.conf`，刷机升级时任务、源列表、封面缓存会被备份带回；装 / 卸 / 升级都**不会误删**这个目录里的数据。
+
+### 源码目录结构
+
+```
+.
+├── Makefile                      # OpenWrt 包定义（版本、安装路径、控制脚本）
+├── files/
+│   └── video_downloader.py       # 后端主程序
+├── luasrc/
+│   ├── controller/videodownload.lua
+│   └── view/videodownload/htm.htm
+├── root/etc/
+│   ├── config/videodownload      # 默认 UCI 配置
+│   └── init.d/videodownload      # 启动脚本
+├── ipk-control/                  # ipk 控制脚本源码（control / preinst / postinst 等）
+├── *.sh                          # 编译 / 部署 / 安装脚本
+├── 规矩/                         # 开发过程文档（变更记录、调试记录、构建说明等）
+└── README.md                     # 本文档
+```
+
+---
+
+## 10. 技术架构与实现细节
+
+- **架构**：LuCI（Lua 控制器 + HTML 视图）→ 本地 HTTP 代理 → Python 后端（`ThreadingHTTPServer`，多线程）。前端纯原生 JS，无外部依赖。
+- **兼容性处理**：
+  - 只用 Lua 5.1 语法写 controller，`local M = {...} return M` 新式写法，OP21~OP24 通用。
+  - 规避 OpenWrt Python 拆包缺 `ssl`、`uuid`、`idna`、`concurrent.futures` 的坑：https 失败用系统 `curl -k` / `wget --no-check-certificate` 回退；并发用裸线程；域名用逐标签 punycode。
+  - UCI 脏值（历史引号污染）四处清洗，非法监听地址回退 `127.0.0.1`，杜绝 crash loop。
+- **稳定性设计**：任务表可重入锁 + 原子写；废弃任务隔离；FFmpeg 探测看门狗 + 自动兜底；清除缓存与任务分离（绝不动成品）。
+- **速度 / 进度**：ffmpeg 用独立 stat 线程 + `-progress` 双通道；Python 按字节差分算速度；统一格式化为 B/s → KB/s → MB/s → GB/s。
+- **版本读取**：优先从 `/usr/lib/opkg/status` 读安装版本，回退 `version.txt`，页面永远显示真实版本。
+
+---
+
+## 11. 常见问题
+
+**Q：菜单里找不到「影视下载」？**
+安装脚本会清 LuCI 缓存并重启 uhttpd；如果还看不到，手动执行 `rm -rf /tmp/luci-*cache && /etc/init.d/uhttpd restart`，然后强刷浏览器。
+
+**Q：后端没反应 / 徽章不显示？**
+先看依赖装齐没：`opkg install python3-light python3-urllib python3-uuid ffmpeg`；再 `logread | grep -i video` 看日志；或在路由器前台直跑 `python3 /usr/bin/video_downloader.py 8899 127.0.0.1` 看第一行报错。
+
+**Q：搜不到结果？**
+搜索页无结果时会展开每源诊断，看具体错误。多半是源接口失效或不是 `type=1` JSON API；精度调太高也会过滤掉结果，试试 0.8 或关闭过滤。
+
+**Q：下载进度不动 / 加密视频下不下来？**
+新版本已修复：AES key 二进制下载、openssl 优先解密、Python HLS 优先、FFmpeg 探测看门狗。确保已升级到最新版。
+
+**Q：改端口后连不上了？**
+新版保存端口会**自动重启后端**；老版本需手动 `/etc/init.d/videodownload restart`。确认 LuCI 菜单能打开即可（控制器会从 UCI 读新端口）。
+
+**Q：升级 / 重装会丢任务吗？**
+不会。`/usr/videodownload` 里的任务、源列表、封面缓存保留，成品也不动。只有网页里点"清除全部任务"才会清任务（且不动成品）。
+
+---
+
+## 12. 版本记录
+
+- **3.2.1-25**：实时日志页新增醒目总下载速度卡片；设置参数生效核查，改 API 端口自动重启后端；成人源默认关闭且勾选由用户决定。
+- **3.2.1-19 ~ 24**：根治 FFmpeg `h264_v4l2m2m` 报错（m3u8 改 Python HLS 优先）；文件夹名带源名；批量下载分片 / 不分片双按钮；重装不清空运行数据；任务排序与添加顺序修正。
+- **3.2.1**：修复加密 HLS 下载卡死、集数翻倍；多线路中位数选集；并发锁、批量秒返回、畸形播放串拆解、精度过滤重写、封面代理等大量稳定性改造。
+- **3.2.0**：改为 FFmpeg 全自动解密合成，去掉 aria2，包名改为 `luci-video-download`。
+- 更早的 v3.1 / v3.0 / v1 / v2 为概念与过渡版本，已废弃。
+
+详细逐条变更见 `规矩/CHANGELOG.md`；调试过程见 `规矩/真机调试记录-2026-12-11.md`、`规矩/BUILD_LOG.md`。
+
+---
+
+## 13. 开发构建
+
+- **产物发布**：ipk 上传到 [GitHub Releases](https://github.com/openwrt-1983/luci-video-download/releases)；源码仓库不跟踪 ipk（`.gitignore` 忽略），每次打包只保留最新版本、删掉旧包。
+- **版本号**：`MAJOR.MINOR.PATCH-revision`，对应 Makefile 的 `PKG_VERSION` 与 `PKG_RELEASE`、`ipk-control/control` 的 `Version`、`ipk-control/postinst` 写入的版本串，四处要一致。
+- **正式编译**：`build-sdk.sh` 用 OpenWrt SDK 编译（产物是 gzip 压缩的 tar 包，busybox opkg 只认这种格式；Debian `ar` 手工包会报 Malformed）。
+- **快速部署**：`deploy-direct.sh <IP> <用户> <密码>` 通过 SSH 直接推送源码到标准路径并启服务，免去编译，适合开发调试。
+- 更多构建细节见 `规矩/BUILD.md`、`规矩/RELEASE.md`、`规矩/ADR.md`。
+
+---
+
+*本文档由 AI 辅助编写，功能描述基于源码与实际调试记录整理。如有出入，以源码为准。*
