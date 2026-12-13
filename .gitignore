@@ -6,9 +6,8 @@ __pycache__/
 /tmp/
 ipkg-build-test/
 
-# 阿龙要求(2026-12-13): 每次打包出的 ipk 也要提交到仓库, 不再忽略
-# 目录里只保留最新版本, 旧包每次删除
-*.ipk.bak
+# 编译产物(ipk)统一放 GitHub Releases, 不进源码仓库; 本地只留最新版本
+*.ipk
 
 # SDK 编译产物 (太大, 保留在 SDK 目录)
 bin/
