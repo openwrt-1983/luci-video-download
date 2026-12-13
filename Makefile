@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-video-download
 PKG_VERSION:=3.2.1
-PKG_RELEASE:=27
+PKG_RELEASE:=28
 
 PKG_MAINTAINER:=openwrt-1983
 PKG_LICENSE:=MIT
@@ -62,6 +62,11 @@ define Package/luci-video-download/install
 
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/view/videodownload
 	$(INSTALL_DATA) ./luasrc/view/videodownload/htm.htm $(1)/usr/lib/lua/luci/view/videodownload/
+
+	# sysupgrade.conf 详细说明文档: 随包装到运行数据目录, 用户可 cat 直接查看。
+	# 只新增这一个文件, 不触碰目录里任何已有运行数据(源列表/任务/封面)。
+	$(INSTALL_DIR) $(1)/usr/videodownload
+	$(INSTALL_DATA) ./files/SYSUPGRADE-README.txt $(1)/usr/videodownload/
 endef
 
 # 安装前只停进程, 绝不删除 /usr/videodownload 里的任何运行数据。
@@ -87,7 +92,7 @@ define Package/luci-video-download/postinst
 [ ! -d /mnt/sdc1/downloads ] && mkdir -p /mnt/sdc1/downloads
 # version.txt 只在首次安装(文件不存在)时写一次; 升级保留原文件, 后端从 opkg 记录读真实版本。
 mkdir -p /usr/videodownload
-[ -f /usr/videodownload/version.txt ] || echo '3.2.1-27' > /usr/videodownload/version.txt
+[ -f /usr/videodownload/version.txt ] || echo '3.2.1-28' > /usr/videodownload/version.txt
 # 幂等确保 sysupgrade 备份条目存在, 保护刷机后源列表/任务不丢。
 grep -q '^/usr/videodownload$$' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/videodownload' >> /etc/sysupgrade.conf
 # 关键: LuCI 把 controller 编译缓存放 /tmp/luci-*cache, 不清理则 uhttpd 继续用旧菜单索引,
