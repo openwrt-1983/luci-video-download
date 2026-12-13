@@ -2,7 +2,7 @@
 
 > 一个跑在 OpenWrt / iStoreOS 软路由上的 LuCI 影视下载插件：多源聚合搜索、在线选集下载、m3u8/HLS 全自动解密合成、直链下载、任务管理与实时日志，全部在浏览器里完成，下好的文件直接放挂载硬盘，局域网电视随时播放。
 
-- **当前版本**：3.2.1-31
+- **当前版本**：3.2.1-32
 - **包架构**：`all`（纯脚本，通吃 x86 / ARM / MIPS 等所有 OpenWrt 平台）
 - **协议**：MIT
 - **维护者**：openwrt-1983
@@ -140,7 +140,7 @@ opkg install python3-light python3-urllib python3-uuid ffmpeg
 从 [GitHub Releases](https://github.com/openwrt-1983/luci-video-download/releases) 下载最新版 `ipk`，传到路由器后：
 
 ```sh
-opkg install luci-video-download_3.2.1-31_all.ipk
+opkg install luci-video-download_3.2.1-32_all.ipk
 ```
 
 或直接在 LuCI「系统 → 软件包 → 上传软件包」里安装。
@@ -383,7 +383,7 @@ video-download/
 ├── install.sh / bootstrap.sh / manual-install.sh / deploy-direct.sh
 ├── uninstall.sh / clean-install.sh
 ├── build-sdk.sh / build-ipk-on-router.sh
-├── luci-video-download_3.2.1-31_all.ipk
+├── luci-video-download_3.2.1-32_all.ipk
 └── 新建文本文档.txt               # 空文件（历史遗留）
 ```
 
@@ -457,6 +457,7 @@ video-download/
 
 ## 12. 版本记录
 
+- **3.2.1-32**：修复「成人源 / 单集资源搜得到、点开却没有下载链接」——播放地址没有 `集名$` 前缀时（单条 m3u8、`#` 或 `$$$` 分隔的纯地址）不再被丢弃，自动补集名「正片」或「第N集」；原有 `第N集$URL`、`$$$` 内嵌线路、`###` 多线路解析逻辑不变。
 - **3.2.1-31**：修复「每任务下载日志是空的」——Python HLS 兜底 / 直链 / ffmpeg 三条路径全部写入 `<任务ID>.log`，含线路重试、分片进度、完成与失败原因，ffmpeg 日志改为追加不再截断；封面缓存从 `/usr/videodownload/pic_cache` 迁到下载目录 `.pic_cache`，上限 32MB → **512MB**，旧缓存目录原样保留不删。
 - **3.2.1-30**：刷机备份清单改用 OpenWrt 官方的 `/lib/upgrade/keep.d/luci-video-download`，**彻底不再碰 `/etc/sysupgrade.conf`**（保持系统原样）。keep.d 文件与详细文档都带完整中文说明，刷机照样保住源/任务/封面。
 - **3.2.1-29**：把 `/etc/sysupgrade.conf` 的详细中文说明**直接写进该文件本身**（安装时写一次、每次启动自愈，全是 `#` 注释不影响系统读取），打开 `cat /etc/sysupgrade.conf` 即看懂这个文件干嘛用、每行什么意思、为什么不能删 `/usr/videodownload`。

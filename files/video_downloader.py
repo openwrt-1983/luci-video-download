@@ -1907,13 +1907,40 @@ def _split_episode_items(seg_url):
     旧代码按 # 拆出 45 条(23集名各重复) -> 集数翻倍。这里按 $$$ 二次拆分, 再按集名去重,
     同名集优先保留 m3u8 直链(比 share 页稳定, 少一步解析)。"""
     items = []
+
+    def _add(name, raw):
+        # 去掉残留的分组/前缀符($$$、$), 只接受真正的 http(s) 地址
+        u = extract_real_video_url(str(raw or '').strip().lstrip('$').strip())
+        if u and re.match(r'^https?://', u):
+            items.append((name, u))
+
     for item in seg_url.split('#'):
+        item = item.strip()
+        if not item:
+            continue
+        # 纯播放地址(没有"集名$"前缀): 成人源/单集资源常见。
+        # 旧代码 `if '$' not in item: continue` 把这类整条丢掉 -> 详情 0 集、没有下载按钮。
         if '$' not in item:
+            for part in item.split('$$$'):
+                if part.strip():
+                    _add(None, part)
+            continue
+        # 有 $ 但不是 "集名$http" 结构(如 u1$$$u2): 按 $$$ 拆成多条无名地址
+        if not re.match(r'^[^$]{1,20}\$https?://', item):
+            for part in item.split('$$$'):
+                if part.strip():
+                    _add(None, part)
             continue
         name, _, val = item.partition('$')
         name = name.strip()
         val = val.strip()
-        if not name or not val:
+        if not val:
+            continue
+        if not name:
+            # "$URL" 只有前缀$没有集名
+            for part in val.split('$$$'):
+                if part.strip():
+                    _add(None, part)
             continue
         first = True
         for part in val.split('$$$'):
@@ -1923,13 +1950,19 @@ def _split_episode_items(seg_url):
             # 段内形如 "第N集$URL" → 独立的一集(非首段时)
             mm = re.match(r'^([^$]{1,16})\$(https?://.+)$', part)
             if mm and not first:
-                items.append((mm.group(1).strip(), extract_real_video_url(mm.group(2))))
+                _add(mm.group(1).strip(), mm.group(2))
             elif mm and first:
-                items.append((name, extract_real_video_url(mm.group(2))))
+                _add(name, mm.group(2))
                 first = False
             else:
-                items.append((name, extract_real_video_url(part)))
+                _add(name if first else None, part)
                 first = False
+    # 无名条目按顺序补集名: 单集叫"正片", 多集叫"第N集"
+    if any(n is None or not str(n).strip() for n, _ in items):
+        total = len(items)
+        items = [((n if (n is not None and str(n).strip()) else
+                   ('正片' if total == 1 else '第%d集' % (i + 1))), u)
+                 for i, (n, u) in enumerate(items)]
     # 按集名去重, 同名优先 m3u8 直链
     best = {}
     for name, url in items:
