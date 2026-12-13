@@ -2090,6 +2090,73 @@ def format_speed(bytes_per_sec):
         bps /= 1024
     return f"{bps:.1f} PB/s"
 
+
+def estimate_size_stats(tasks):
+    """汇总下载总量: 已下载字节 + 预计总字节 + 各状态计数。
+
+    数据来源与估算策略(单任务 est_size):
+      1. completed: file_size 就是真实总量;
+      2. downloading/merging/paused 且 progress>0: file_size / (progress/100) 反推总量;
+      3. pending/queued 或无法反推: 用同剧(folder)已完成/在下载任务的单集均值兜底,
+         再没有则用全局单集均值; 都没有则 0。
+    失败/取消任务不计入预计总量与已完成量, 但它们的 file_size 也不算"已下载有效量"。
+    前端每 2 秒拉一次 /api/tasks, 新加任务会自动进入统计。
+    """
+    def _num(v):
+        try:
+            return float(v or 0)
+        except (ValueError, TypeError):
+            return 0.0
+
+    done_sizes = []          # 已完成任务的真实大小(用于均值)
+    per_folder = {}          # folder -> [单集大小]
+    est_total = 0.0
+    downloaded = 0.0
+    completed_bytes = 0.0
+    cnt = {'completed': 0, 'downloading': 0, 'paused': 0,
+           'pending': 0, 'queued': 0, 'failed': 0, 'cancelled': 0}
+
+    # 第一遍: 收集可信的单集大小 + 已完成字节
+    for t in tasks:
+        st = t.get('status', '')
+        if st in cnt:
+            cnt[st] += 1
+        fs = _num(t.get('file_size'))
+        if st == 'completed' and fs > 0:
+            done_sizes.append(fs)
+            completed_bytes += fs
+            f = str(t.get('folder') or '')
+            per_folder.setdefault(f, []).append(fs)
+
+    global_avg = sum(done_sizes) / len(done_sizes) if done_sizes else 0.0
+    folder_avg = {k: sum(v) / len(v) for k, v in per_folder.items()}
+
+    # 第二遍: 逐任务估总量 + 累计已下载
+    for t in tasks:
+        st = t.get('status', '')
+        if st in ('failed', 'cancelled'):
+            continue
+        fs = _num(t.get('file_size'))
+        prog = _num(t.get('progress'))
+        f = str(t.get('folder') or '')
+        if st == 'completed':
+            est = fs
+        elif fs > 0 and prog > 1:
+            est = fs / (prog / 100.0)
+        else:
+            est = folder_avg.get(f) or global_avg
+        est_total += est
+        downloaded += fs  # 已下载字节: 各任务当前落盘量之和
+
+    return {
+        "total_bytes": int(est_total),
+        "downloaded_bytes": int(downloaded),
+        "completed_bytes": int(completed_bytes),
+        "counts": cnt,
+        "task_count": len(tasks),
+        "estimated": est_total > 0,
+    }
+
 def download_with_ffmpeg(m3u8_url, output_path, task_id, temp_dir=None):
     """
     FFmpeg 全自动: 下载+解密+合并TS (ffmpeg已装时走这个)
@@ -3261,7 +3328,8 @@ class Handler(BaseHTTPRequestHandler):
                 _order.get(t.get('status'), 4),
                 str(t.get('added_time', ''))
             ))
-            return {"tasks": tasks, "running": len(running), "completed": len(done), "failed": len(failed)}
+            return {"tasks": tasks, "running": len(running), "completed": len(done),
+                    "failed": len(failed), "size_stats": estimate_size_stats(tasks)}
         
         elif path == '/api/log':
             tid = params.get('id', [''])[0]

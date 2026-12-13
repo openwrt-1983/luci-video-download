@@ -453,6 +453,25 @@
         </div>
       </div>
     </div>
+    <!-- 下载总量: 已下载 / 预计总量 + 进度条 + 完成集数 -->
+    <div class="vd-panel" style="background:linear-gradient(135deg,#0f766e 0%,#14b8a6 100%);color:#fff;border:none;">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+        <div>
+          <div style="font-size:14px;opacity:.9;letter-spacing:1px;">📦 下载总量</div>
+          <div style="font-size:30px;font-weight:800;line-height:1.2;margin-top:2px;text-shadow:0 2px 6px rgba(0,0,0,.2);">
+            <span id="vd-size-downloaded">0 B</span>
+            <span style="font-size:18px;opacity:.8;"> / 预计 <span id="vd-size-total">0 B</span></span>
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <div id="vd-size-percent" style="font-size:24px;font-weight:800;">0%</div>
+          <div id="vd-size-counts" style="font-size:12px;opacity:.9;margin-top:2px;">完成 0 集 · 共 0 个任务</div>
+        </div>
+      </div>
+      <div style="margin-top:10px;background:rgba(255,255,255,.28);border-radius:8px;height:12px;overflow:hidden;">
+        <div id="vd-size-bar" style="height:100%;width:0%;background:#fff;border-radius:8px;transition:width .4s;"></div>
+      </div>
+    </div>
     <div class="vd-panel">
       <div class="vd-toolbar">
         <span style="font-size:13px;color:#6b7280;">🔄 每 2 秒自动刷新</span>
@@ -1855,6 +1874,32 @@ function vdFormatBps(bps){
   while(bps >= 1024 && i < units.length - 1){ bps /= 1024; i++; }
   return bps.toFixed(1) + ' ' + units[i];
 }
+// 字节数格式化为 B/KB/MB/GB/TB (无 /s, 用于总量显示)
+function vdFormatBytes(n){
+  n = Number(n) || 0;
+  const units = ['B','KB','MB','GB','TB'];
+  let i = 0;
+  while(n >= 1024 && i < units.length - 1){ n /= 1024; i++; }
+  return n.toFixed(i === 0 ? 0 : 2) + ' ' + units[i];
+}
+// 渲染下载总量卡片(数据来自后端 /api/tasks 的 size_stats)
+function vdRenderSizeStats(st){
+  const set = (id, txt) => { const el = document.getElementById(id); if(el) el.textContent = txt; };
+  if(!st || !st.estimated){
+    set('vd-size-downloaded', '0 B'); set('vd-size-total', '暂无任务');
+    set('vd-size-percent', '—'); set('vd-size-counts', '完成 0 集 · 共 0 个任务');
+    const bar = document.getElementById('vd-size-bar'); if(bar) bar.style.width = '0%';
+    return;
+  }
+  const c = st.counts || {};
+  const pct = st.total_bytes > 0 ? Math.min(100, st.downloaded_bytes / st.total_bytes * 100) : 0;
+  set('vd-size-downloaded', vdFormatBytes(st.downloaded_bytes));
+  set('vd-size-total', vdFormatBytes(st.total_bytes));
+  set('vd-size-percent', pct.toFixed(1) + '%');
+  set('vd-size-counts', '完成 ' + (c.completed||0) + ' 集 · 共 ' + st.task_count + ' 个任务' +
+      ((c.downloading||0) ? ' · 下载中 ' + c.downloading : ''));
+  const bar = document.getElementById('vd-size-bar'); if(bar) bar.style.width = pct.toFixed(1) + '%';
+}
 async function vdLoadSpeedMonitor(){
   const r = await vdApi('GET','/api/tasks');
   if(!r || !r.tasks) return;
@@ -1866,6 +1911,8 @@ async function vdLoadSpeedMonitor(){
   if(totalEl) totalEl.textContent = vdFormatBps(totalBps);
   const tasksEl = document.getElementById('vd-total-speed-tasks');
   if(tasksEl) tasksEl.textContent = '📥 ' + dl.length + ' 个任务下载中';
+  // 下载总量卡片(即使没有运行中的任务也显示已完成的总量)
+  vdRenderSizeStats(r.size_stats);
   const wrap = document.getElementById('vd-speed-monitor');
   if(!wrap) return;
   const running = r.tasks.filter(t=>['downloading','merging'].includes(t.status));

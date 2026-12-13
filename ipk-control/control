@@ -1,5 +1,5 @@
 Package: luci-video-download
-Version: 3.2.1-25
+Version: 3.2.1-26
 Section: luci
 Priority: optional
 Architecture: all
